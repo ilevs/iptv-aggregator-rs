@@ -342,13 +342,13 @@ fn filter_epg_blocking(
                             *genre_counts.entry(ru_cat.to_string()).or_insert(0) += 1;
                             let _ = write!(
                                 prog_buf,
-                                "<category lang=\"ru\">{}</category>",
+                                "<category>{}</category>",
                                 xml_escape(ru_cat)
                             );
                             if en_cat != "General" {
                                 let _ = write!(
                                     prog_buf,
-                                    "<category lang=\"en\">{}</category>",
+                                    "<category>{}</category>",
                                     xml_escape(en_cat)
                                 );
                             }
