@@ -324,20 +324,41 @@ async fn channel_m3u(
 // Live HLS эндпоинты (/hls/:key/index.m3u8 и /hls/:key/:seg)
 // ---------------------------------------------------------------------------
 
+fn rewrite_hls_manifest_urls(raw: &[u8], base: &str, encoded_key: &str) -> String {
+    let text = String::from_utf8_lossy(raw);
+    let mut out = String::with_capacity(text.len() + 256);
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with('#') && trimmed.ends_with(".ts") {
+            out.push_str(&format!("{base}/hls/{encoded_key}/{trimmed}\n"));
+        } else {
+            out.push_str(trimmed);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 async fn hls_manifest(
+    headers: HeaderMap,
     AxumPath(key): AxumPath<String>,
     State(state): State<Arc<AppState>>,
 ) -> Response {
     let Some(channel) = state.find_channel(&key).await else {
         return (StatusCode::NOT_FOUND, "канал не найден").into_response();
     };
+    let base = request_base_url(&headers, &state.env);
+    let enc_key = encode_path_segment(&channel.key);
     match state.proxy.get_hls_manifest(channel).await {
-        Ok(bytes) => (
-            StatusCode::OK,
-            std_headers("application/vnd.apple.mpegurl; charset=utf-8"),
-            bytes,
-        )
-            .into_response(),
+        Ok(bytes) => {
+            let body = rewrite_hls_manifest_urls(&bytes, &base, &enc_key);
+            (
+                StatusCode::OK,
+                std_headers("application/vnd.apple.mpegurl; charset=utf-8"),
+                body,
+            )
+                .into_response()
+        }
         Err(msg) => (StatusCode::BAD_GATEWAY, msg).into_response(),
     }
 }
@@ -538,28 +559,17 @@ async fn output_epg_gz_head(State(state): State<Arc<AppState>>) -> Response {
     }
 }
 
-fn wants_hls_redirect(headers: &HeaderMap, params: &HashMap<String, String>) -> bool {
+fn wants_raw_mpegts(headers: &HeaderMap, params: &HashMap<String, String>) -> bool {
     if params.get("format").map(|s| s.as_str()) == Some("ts")
         || params.get("output_format").map(|s| s.as_str()) == Some("mpegts")
     {
-        return false;
-    }
-    if headers.contains_key(header::ORIGIN) || headers.contains_key("sec-fetch-mode") {
-        return true;
-    }
-    let accept = headers
-        .get(header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if accept.contains("mpegurl") {
         return true;
     }
     let ua = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    ua.contains("OTT-play") || ua.contains("Mozilla/") || ua.contains("AppleCoreMedia")
+    ua.starts_with("Lavf/") || ua.contains("FFmpeg")
 }
 
 async fn proxy_ts_stream(
@@ -571,17 +581,24 @@ async fn proxy_ts_stream(
     let Some(channel) = state.find_channel(&key).await else {
         return (StatusCode::NOT_FOUND, "канал не найден").into_response();
     };
-    // Если старый закэшированный URL /proxy/ts/stream/<key> открывает HLS-плеер (open-ott-play / браузер),
-    // прозрачно перенаправляем на /hls/<key>/index.m3u8 даже без ручного обновления плейлиста.
-    if wants_hls_redirect(&headers, &params) {
+    // Для всех HLS-плееров (open-ott-play Tauri/Rust/Web/Android, TiviMate, Safari и др.) даже на старых
+    // закэшированных URL /proxy/ts/stream/<key> сразу отдаём HLS-манифест с абсолютными URL сегментов.
+    // Сырой MPEG-TS отдаётся для Jellyfin HDHomeRun (?format=ts или User-Agent: Lavf/...).
+    if !wants_raw_mpegts(&headers, &params) {
         let base = request_base_url(&headers, &state.env);
-        let loc = format!("{base}/hls/{}/index.m3u8", encode_path_segment(&channel.key));
-        let mut h = HeaderMap::new();
-        if let Ok(hv) = HeaderValue::from_str(&loc) {
-            h.insert(header::LOCATION, hv);
-        }
-        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        return (StatusCode::FOUND, h, Body::empty()).into_response();
+        let enc_key = encode_path_segment(&channel.key);
+        return match state.proxy.get_hls_manifest(channel).await {
+            Ok(bytes) => {
+                let body = rewrite_hls_manifest_urls(&bytes, &base, &enc_key);
+                (
+                    StatusCode::OK,
+                    std_headers("application/vnd.apple.mpegurl; charset=utf-8"),
+                    body,
+                )
+                    .into_response()
+            }
+            Err(msg) => (StatusCode::BAD_GATEWAY, msg).into_response(),
+        };
     }
 
     let Some(stream) = state.proxy.subscribe(channel) else {
