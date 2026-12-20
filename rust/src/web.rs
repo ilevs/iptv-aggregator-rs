@@ -1,5 +1,6 @@
 //! HTTP/Web/HDHomeRun сервер `iptv-rs` (слушает одновременно `:9191` и `:9192` без логинов).
-//! Совместим 1-в-1 со всеми существующими URL TiviMate, Televizo и Jellyfin Live TV & DVR.
+//! Совместим с `open-ott-play` (`ottplay-foss` / `ottplay-android`), TiviMate, Televizo, Safari/iOS
+//! и Jellyfin Live TV & DVR.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -9,8 +10,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::body::Body;
-use axum::extract::{Path as AxumPath, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::extract::{Path as AxumPath, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -23,7 +25,7 @@ use tracing::{info, warn};
 
 use crate::cluster::{run_extractor, run_merge};
 use crate::epg::{has_epg_output, run_epg_grab};
-use crate::m3u::{format_entry, m3u_header, render_output_m3u};
+use crate::m3u::{encode_path_segment, format_entry, m3u_header, render_output_m3u};
 use crate::models::{read_json_or, rss_mb, Channel, EnvConfig};
 use crate::proxy::ProxyManager;
 use crate::sources::run_telegram_grab;
@@ -130,6 +132,34 @@ pub fn spawn_background_job(state: Arc<AppState>, job: &'static str) -> bool {
     true
 }
 
+/// Глобальный CORS + Private Network Access (PNA) для браузерных/Tauri/SmartTV плееров (open-ott-play и др.).
+async fn cors_pna_middleware(req: Request, next: Next) -> Response {
+    if req.method() == Method::OPTIONS {
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        inject_cors_headers(resp.headers_mut());
+        return resp;
+    }
+    let mut resp = next.run(req).await;
+    inject_cors_headers(resp.headers_mut());
+    resp
+}
+
+fn inject_cors_headers(h: &mut HeaderMap) {
+    h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    h.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, HEAD, POST, OPTIONS"),
+    );
+    h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("*"));
+    h.insert(
+        header::ACCESS_CONTROL_EXPOSE_HEADERS,
+        HeaderValue::from_static("Content-Length, Content-Range, Content-Type, Accept-Ranges"),
+    );
+    if let Ok(name) = header::HeaderName::from_bytes(b"access-control-allow-private-network") {
+        h.insert(name, HeaderValue::from_static("true"));
+    }
+}
+
 pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(ui_index))
@@ -140,6 +170,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/epg.xml.gz", get(output_epg_gz).head(output_epg_gz_head))
         .route("/merged.m3u", get(merged_m3u).head(merged_m3u_head))
         .route("/channel/:name", get(channel_m3u))
+        // In-memory Live HLS прокси для open-ott-play, TiviMate, Televizo, Safari/iOS, SmartTV
+        .route("/hls/:key/index.m3u8", get(hls_manifest).head(hls_manifest_head))
+        .route("/hls/:key/:seg", get(hls_segment).head(hls_segment_head))
+        // Непрерывный MPEG-TS прокси (Jellyfin HDHR + авто-фолбэк редиректа в HLS для браузерных плееров)
         .route("/proxy/ts/stream/:key", get(proxy_ts_stream))
         .route("/stream/:key", get(proxy_ts_stream))
         // HDHomeRun эмуляция тюнера для Jellyfin Live TV & DVR
@@ -159,6 +193,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/epg_ids.json", get(epg_ids_json))
         .route("/api/trigger/:job", post(api_trigger))
         .route("/api/channels/:key/switch", post(api_switch_channel))
+        .layer(middleware::from_fn(cors_pna_middleware))
         .with_state(state)
 }
 
@@ -178,8 +213,10 @@ fn request_base_url(headers: &HeaderMap, env: &EnvConfig) -> String {
 fn std_headers(content_type: &'static str) -> HeaderMap {
     let mut h = HeaderMap::new();
     h.insert(header::CONTENT_TYPE, content_type.parse().unwrap());
-    h.insert(header::CACHE_CONTROL, "no-cache".parse().unwrap());
-    h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
+    h.insert(
+        header::CACHE_CONTROL,
+        "no-store, no-cache, must-revalidate".parse().unwrap(),
+    );
     h
 }
 
@@ -283,6 +320,140 @@ async fn channel_m3u(
         .into_response()
 }
 
+// ---------------------------------------------------------------------------
+// Live HLS эндпоинты (/hls/:key/index.m3u8 и /hls/:key/:seg)
+// ---------------------------------------------------------------------------
+
+async fn hls_manifest(
+    AxumPath(key): AxumPath<String>,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    let Some(channel) = state.find_channel(&key).await else {
+        return (StatusCode::NOT_FOUND, "канал не найден").into_response();
+    };
+    match state.proxy.get_hls_manifest(channel).await {
+        Ok(bytes) => (
+            StatusCode::OK,
+            std_headers("application/vnd.apple.mpegurl; charset=utf-8"),
+            bytes,
+        )
+            .into_response(),
+        Err(msg) => (StatusCode::BAD_GATEWAY, msg).into_response(),
+    }
+}
+
+async fn hls_manifest_head(
+    AxumPath(key): AxumPath<String>,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    if state.find_channel(&key).await.is_some() {
+        (
+            StatusCode::OK,
+            std_headers("application/vnd.apple.mpegurl; charset=utf-8"),
+            Body::empty(),
+        )
+            .into_response()
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
+}
+
+fn parse_byte_range(range_hdr: &str, total: usize) -> Option<(usize, usize)> {
+    let spec = range_hdr.trim().strip_prefix("bytes=")?;
+    let (start_s, end_s) = spec.split_once('-')?;
+    if start_s.is_empty() {
+        let suffix: usize = end_s.parse().ok()?;
+        if suffix == 0 || total == 0 {
+            return None;
+        }
+        let start = total.saturating_sub(suffix);
+        Some((start, total - 1))
+    } else {
+        let start: usize = start_s.parse().ok()?;
+        if start >= total {
+            return None;
+        }
+        let end = if end_s.is_empty() {
+            total - 1
+        } else {
+            end_s.parse::<usize>().ok()?.min(total - 1)
+        };
+        if start <= end {
+            Some((start, end))
+        } else {
+            None
+        }
+    }
+}
+
+async fn hls_segment(
+    headers: HeaderMap,
+    AxumPath((key, seg)): AxumPath<(String, String)>,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    let Some(ch) = state.find_channel(&key).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(bytes) = state.proxy.get_hls_segment(&ch.key, &seg).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let total = bytes.len();
+    let mut h = HeaderMap::new();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp2t"));
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+
+    if let Some(r_str) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        if let Some((start, end)) = parse_byte_range(r_str, total) {
+            let len = end - start + 1;
+            h.insert(
+                header::CONTENT_LENGTH,
+                HeaderValue::from_str(&len.to_string()).unwrap(),
+            );
+            h.insert(
+                header::CONTENT_RANGE,
+                HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")).unwrap(),
+            );
+            return (
+                StatusCode::PARTIAL_CONTENT,
+                h,
+                bytes[start..=end].to_vec(),
+            )
+                .into_response();
+        }
+    }
+
+    h.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&total.to_string()).unwrap(),
+    );
+    (StatusCode::OK, h, bytes).into_response()
+}
+
+async fn hls_segment_head(
+    AxumPath((key, seg)): AxumPath<(String, String)>,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    let Some(ch) = state.find_channel(&key).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(bytes) = state.proxy.get_hls_segment(&ch.key, &seg).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut h = HeaderMap::new();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp2t"));
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    h.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&bytes.len().to_string()).unwrap(),
+    );
+    (StatusCode::OK, h, Body::empty()).into_response()
+}
+
+// ---------------------------------------------------------------------------
+// EPG и MPEG-TS эндпоинты
+// ---------------------------------------------------------------------------
+
 fn stream_file_chunks(path: PathBuf, gunzip: bool) -> Option<Body> {
     let file = File::open(&path).ok()?;
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
@@ -367,20 +538,58 @@ async fn output_epg_gz_head(State(state): State<Arc<AppState>>) -> Response {
     }
 }
 
+fn wants_hls_redirect(headers: &HeaderMap, params: &HashMap<String, String>) -> bool {
+    if params.get("format").map(|s| s.as_str()) == Some("ts")
+        || params.get("output_format").map(|s| s.as_str()) == Some("mpegts")
+    {
+        return false;
+    }
+    if headers.contains_key(header::ORIGIN) || headers.contains_key("sec-fetch-mode") {
+        return true;
+    }
+    let accept = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if accept.contains("mpegurl") {
+        return true;
+    }
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    ua.contains("OTT-play") || ua.contains("Mozilla/") || ua.contains("AppleCoreMedia")
+}
+
 async fn proxy_ts_stream(
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
     AxumPath(key): AxumPath<String>,
     State(state): State<Arc<AppState>>,
 ) -> Response {
     let Some(channel) = state.find_channel(&key).await else {
         return (StatusCode::NOT_FOUND, "канал не найден").into_response();
     };
+    // Если старый закэшированный URL /proxy/ts/stream/<key> открывает HLS-плеер (open-ott-play / браузер),
+    // прозрачно перенаправляем на /hls/<key>/index.m3u8 даже без ручного обновления плейлиста.
+    if wants_hls_redirect(&headers, &params) {
+        let base = request_base_url(&headers, &state.env);
+        let loc = format!("{base}/hls/{}/index.m3u8", encode_path_segment(&channel.key));
+        let mut h = HeaderMap::new();
+        if let Ok(hv) = HeaderValue::from_str(&loc) {
+            h.insert(header::LOCATION, hv);
+        }
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return (StatusCode::FOUND, h, Body::empty()).into_response();
+    }
+
     let Some(stream) = state.proxy.subscribe(channel) else {
         return (StatusCode::SERVICE_UNAVAILABLE, "у канала нет живых бэкендов").into_response();
     };
     let mut h = HeaderMap::new();
     h.insert(header::CONTENT_TYPE, "video/mp2t".parse().unwrap());
     h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-    h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
     (StatusCode::OK, h, Body::from_stream(stream)).into_response()
 }
 
@@ -448,7 +657,7 @@ async fn hdhr_lineup(
         lineup.push(json!({
             "GuideNumber": gnum,
             "GuideName": ch.name,
-            "URL": format!("{base}/proxy/ts/stream/{}", ch.key),
+            "URL": format!("{base}/proxy/ts/stream/{}?format=ts", encode_path_segment(&ch.key)),
             "Guide_ID": gnum,
             "Station": gnum,
             "HD": if is_hd { 1 } else { 0 }

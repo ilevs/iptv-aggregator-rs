@@ -12,6 +12,7 @@ services:
     container_name: iptv-rs
     restart: unless-stopped
     network_mode: host
+    shm_size: "128m"         # in-memory буфер живых HLS-сегментов (/dev/shm/iptv_hls, 0 записей на диск)
     # Для аппаратного декодирования FFmpeg NVDEC на GPU NVIDIA раскомментируйте строку ниже
     # (либо создайте локальный docker-compose.override.yml с runtime: nvidia):
     # runtime: nvidia

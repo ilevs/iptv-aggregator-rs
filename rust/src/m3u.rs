@@ -286,10 +286,22 @@ pub fn format_entry(
     lines.join("\n")
 }
 
-/// Генерирует чистовой плейлист `/output/m3u` (1 канал = 1 строка через встроенный failover-прокси).
+pub fn encode_path_segment(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Генерирует чистовой плейлист `/output/m3u` (1 канал = 1 строка через встроенный HLS failover-прокси).
 pub fn render_output_m3u(channels: &[Channel], base_url: &str) -> String {
     let epg_url = format!("{base_url}/output/epg");
-    let mut out = String::with_capacity(channels.len() * 220 + 128);
+    let mut out = String::with_capacity(channels.len() * 230 + 128);
     out.push_str(&format!(
         "#EXTM3U x-tvg-url=\"{epg_url}\" url-tvg=\"{epg_url}\"\n"
     ));
@@ -314,7 +326,10 @@ pub fn render_output_m3u(channels: &[Channel], base_url: &str) -> String {
             attrs.insert("tvg-chno".to_string(), num.to_string());
         }
         attrs.insert("group-title".to_string(), ch.group.clone());
-        let stream_url = format!("{base_url}/proxy/ts/stream/{}", ch.key);
+        let stream_url = format!(
+            "{base_url}/hls/{}/index.m3u8",
+            encode_path_segment(&ch.key)
+        );
         out.push_str(&format_entry(&ch.name, &stream_url, &attrs, None, false));
         out.push('\n');
     }
