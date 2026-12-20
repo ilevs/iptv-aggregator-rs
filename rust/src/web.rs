@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::body::Body;
-use axum::extract::{Path as AxumPath, Query, Request, State};
+use axum::extract::{Path as AxumPath, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -170,10 +170,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/epg.xml.gz", get(output_epg_gz).head(output_epg_gz_head))
         .route("/merged.m3u", get(merged_m3u).head(merged_m3u_head))
         .route("/channel/:name", get(channel_m3u))
-        // In-memory Live HLS прокси для open-ott-play, TiviMate, Televizo, Safari/iOS, SmartTV
+        // In-memory Live HLS прокси (/output/m3u -> OTT-play Android, TiviMate, Televizo, Safari/Web)
         .route("/hls/:key/index.m3u8", get(hls_manifest).head(hls_manifest_head))
         .route("/hls/:key/:seg", get(hls_segment).head(hls_segment_head))
-        // Непрерывный MPEG-TS прокси (Jellyfin HDHR + авто-фолбэк редиректа в HLS для браузерных плееров)
+        // Непрерывный 188-байтный MPEG-TS прокси (/hdhr/lineup.json -> Jellyfin Live TV & DVR)
         .route("/proxy/ts/stream/:key", get(proxy_ts_stream))
         .route("/stream/:key", get(proxy_ts_stream))
         // HDHomeRun эмуляция тюнера для Jellyfin Live TV & DVR
@@ -559,48 +559,13 @@ async fn output_epg_gz_head(State(state): State<Arc<AppState>>) -> Response {
     }
 }
 
-fn wants_raw_mpegts(headers: &HeaderMap, params: &HashMap<String, String>) -> bool {
-    if params.get("format").map(|s| s.as_str()) == Some("ts")
-        || params.get("output_format").map(|s| s.as_str()) == Some("mpegts")
-    {
-        return true;
-    }
-    let ua = headers
-        .get(header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    ua.starts_with("Lavf/") || ua.contains("FFmpeg")
-}
-
 async fn proxy_ts_stream(
-    headers: HeaderMap,
-    Query(params): Query<HashMap<String, String>>,
     AxumPath(key): AxumPath<String>,
     State(state): State<Arc<AppState>>,
 ) -> Response {
     let Some(channel) = state.find_channel(&key).await else {
         return (StatusCode::NOT_FOUND, "канал не найден").into_response();
     };
-    // Для всех HLS-плееров (open-ott-play Tauri/Rust/Web/Android, TiviMate, Safari и др.) даже на старых
-    // закэшированных URL /proxy/ts/stream/<key> сразу отдаём HLS-манифест с абсолютными URL сегментов.
-    // Сырой MPEG-TS отдаётся для Jellyfin HDHomeRun (?format=ts или User-Agent: Lavf/...).
-    if !wants_raw_mpegts(&headers, &params) {
-        let base = request_base_url(&headers, &state.env);
-        let enc_key = encode_path_segment(&channel.key);
-        return match state.proxy.get_hls_manifest(channel).await {
-            Ok(bytes) => {
-                let body = rewrite_hls_manifest_urls(&bytes, &base, &enc_key);
-                (
-                    StatusCode::OK,
-                    std_headers("application/vnd.apple.mpegurl; charset=utf-8"),
-                    body,
-                )
-                    .into_response()
-            }
-            Err(msg) => (StatusCode::BAD_GATEWAY, msg).into_response(),
-        };
-    }
-
     let Some(stream) = state.proxy.subscribe(channel) else {
         return (StatusCode::SERVICE_UNAVAILABLE, "у канала нет живых бэкендов").into_response();
     };
@@ -674,7 +639,7 @@ async fn hdhr_lineup(
         lineup.push(json!({
             "GuideNumber": gnum,
             "GuideName": ch.name,
-            "URL": format!("{base}/proxy/ts/stream/{}?format=ts", encode_path_segment(&ch.key)),
+            "URL": format!("{base}/proxy/ts/stream/{}", encode_path_segment(&ch.key)),
             "Guide_ID": gnum,
             "Station": gnum,
             "HD": if is_hd { 1 } else { 0 }
