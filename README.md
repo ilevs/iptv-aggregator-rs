@@ -15,7 +15,7 @@ Self-hosted IPTV-агрегатор в **одном Rust-бинаре (`~7.5 М�
 2. **Спасает заблокированные CDN-потоки:** если сервер на стандартный `User-Agent` отдаёт HTTP `403` или редирект на ролик-заглушку (`stub:`), чекер автоматически перебирает профили `Chrome`, `Chrome + Referer`, `WINK`, `SmartTV`, `okhttp` и запоминает рабочие заголовки за конкретным бэкендом.
 3. **Декодирует реальные кадры и читает текст на экране (`CV + OCR`):** отбраковывает битые потоки, `audio_only`, чёрные/однотонные экраны, настроечные таблицы SMPTE/EBU, зависшие энкодеры (`64-bit dHash`) и текстовые заглушки на русском и английском языках.
 4. **Склеивает 5–15 живых дублей в один канал** и ранжирует их по реальному разрешению, FPS и наличию звука (`1080p50` → `1080p25` → `720p` → `SD`).
-5. **Переключает упавший поток посреди матча за ~4.5 с:** двухрежимный стриминг-прокси отдаёт **in-memory Live HLS** (`/hls/<key>/index.m3u8` из `/dev/shm` со сквозным `#EXT-X-MEDIA-SEQUENCE` и `#EXT-X-DISCONTINUITY` для `open-ott-play`, TiviMate, Televizo, Safari/iOS и SmartTV) и **непрерывный MPEG-TS** (`/proxy/ts/stream/<key>?format=ts` с выравниванием по 188 байт `0x47` для HDHomeRun в Jellyfin DVR).
+5. **Автофолбэк упавшего потока посреди матча:** двухрежимный стриминг-прокси отдаёт **in-memory Live HLS** (`/hls/<key>/index.m3u8` из `/dev/shm` со сквозным `#EXT-X-MEDIA-SEQUENCE` и `#EXT-X-DISCONTINUITY` для `ottplay-android`, TiviMate, Televizo, Safari/iOS и SmartTV) и **непрерывный MPEG-TS** (`/proxy/ts/stream/<key>` с выравниванием по 188 байт `0x47` для HDHomeRun в Jellyfin DVR).
 
 ---
 
