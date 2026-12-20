@@ -392,7 +392,7 @@ impl ProxyManager {
             .arg("-probesize")
             .arg("1500000")
             .arg("-rw_timeout")
-            .arg("5500000")
+            .arg("9000000")
             .arg("-reconnect")
             .arg("1")
             .arg("-reconnect_streamed")
@@ -467,9 +467,9 @@ impl ProxyManager {
                         got_segment = true;
                     } else {
                         let limit = if got_segment {
-                            Duration::from_millis(8500)
+                            Duration::from_millis(15_000)
                         } else {
-                            Duration::from_millis(6500)
+                            Duration::from_millis(7_500)
                         };
                         if last_progress.elapsed() >= limit {
                             let _ = child.kill().await;
@@ -789,7 +789,7 @@ impl ProxyManager {
             .arg("-probesize")
             .arg("1500000")
             .arg("-rw_timeout")
-            .arg("5500000")
+            .arg("9000000")
             .arg("-reconnect")
             .arg("1")
             .arg("-reconnect_streamed")
@@ -844,9 +844,11 @@ impl ProxyManager {
             }
 
             let wait_limit = if got_first_packet {
-                Duration::from_millis(4500)
+                // Upstream HLS-источники часто имеют сегменты 6-10 с: ffmpeg скачивает сегмент
+                // залпом за 0.2 с и ждёт публикации следующего сегмента до ~10-12 с.
+                Duration::from_millis(14_500)
             } else {
-                Duration::from_millis(6500)
+                Duration::from_millis(7_000)
             };
 
             tokio::select! {
@@ -901,9 +903,9 @@ impl ProxyManager {
                             let _ = child.kill().await;
                             return (
                                 BackendExit::Failed(if got_first_packet {
-                                    "stall timeout 4.5s"
+                                    "stall timeout 14.5s"
                                 } else {
-                                    "startup timeout 6.5s"
+                                    "startup timeout 7s"
                                 }),
                                 got_first_packet,
                             );

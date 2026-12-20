@@ -174,8 +174,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/hls/:key/index.m3u8", get(hls_manifest).head(hls_manifest_head))
         .route("/hls/:key/:seg", get(hls_segment).head(hls_segment_head))
         // Непрерывный 188-байтный MPEG-TS прокси (/hdhr/lineup.json -> Jellyfin Live TV & DVR)
-        .route("/proxy/ts/stream/:key", get(proxy_ts_stream))
-        .route("/stream/:key", get(proxy_ts_stream))
+        .route("/proxy/ts/stream/:key", get(proxy_ts_stream).head(proxy_ts_stream_head))
+        .route("/stream/:key", get(proxy_ts_stream).head(proxy_ts_stream_head))
         // HDHomeRun эмуляция тюнера для Jellyfin Live TV & DVR
         .route("/hdhr/discover.json", get(hdhr_discover_prefixed))
         .route("/discover.json", get(hdhr_discover_root))
@@ -345,6 +345,7 @@ async fn hls_manifest(
     State(state): State<Arc<AppState>>,
 ) -> Response {
     let Some(channel) = state.find_channel(&key).await else {
+        warn!("hls 404: канал не найден ({key})");
         return (StatusCode::NOT_FOUND, "канал не найден").into_response();
     };
     let base = request_base_url(&headers, &state.env);
@@ -564,6 +565,7 @@ async fn proxy_ts_stream(
     State(state): State<Arc<AppState>>,
 ) -> Response {
     let Some(channel) = state.find_channel(&key).await else {
+        warn!("stream 404: канал не найден ({key})");
         return (StatusCode::NOT_FOUND, "канал не найден").into_response();
     };
     let Some(stream) = state.proxy.subscribe(channel) else {
@@ -573,6 +575,20 @@ async fn proxy_ts_stream(
     h.insert(header::CONTENT_TYPE, "video/mp2t".parse().unwrap());
     h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     (StatusCode::OK, h, Body::from_stream(stream)).into_response()
+}
+
+async fn proxy_ts_stream_head(
+    AxumPath(key): AxumPath<String>,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    if state.find_channel(&key).await.is_some() {
+        let mut h = HeaderMap::new();
+        h.insert(header::CONTENT_TYPE, "video/mp2t".parse().unwrap());
+        h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+        (StatusCode::OK, h, Body::empty()).into_response()
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
 }
 
 // ---------------------------------------------------------------------------
