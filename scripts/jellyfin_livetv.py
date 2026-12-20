@@ -66,13 +66,23 @@ else:
     )
     print("добавлен тюнер HDHomeRun:", hdhr)
 
-if any(p.get("Path") == epg for p in cfg.get("ListingProviders", [])):
-    print("XMLTV уже подключён:", epg)
+xmltv_categories = {
+    "NewsCategories": ["news", "новости", "journalism", "current affairs"],
+    "SportsCategories": ["sports", "спорт", "basketball", "baseball", "football", "hockey"],
+    "KidsCategories": ["kids", "детям", "family", "children", "childrens", "disney"],
+    "MovieCategories": ["movie", "фильм"],
+}
+
+existing_lp = next((p for p in cfg.get("ListingProviders", []) if p.get("Path") == epg), None)
+if existing_lp:
+    existing_lp.update(xmltv_categories)
+    call("POST", "/System/Configuration/livetv", cfg, token)
+    print("XMLTV уже подключён (категории жанров синхронизированы):", epg)
 else:
     call(
         "POST",
         "/LiveTv/ListingProviders?validateListings=false&validateLogin=false",
-        {"Type": "xmltv", "Path": epg, "EnableAllTuners": True},
+        {"Type": "xmltv", "Path": epg, "EnableAllTuners": True, **xmltv_categories},
         token,
     )
     print("добавлен XMLTV:", epg)
