@@ -1,0 +1,30 @@
+[package]
+name = "iptv-rs"
+version = "1.0.0"
+edition = "2021"
+
+[dependencies]
+tokio = { version = "1.43", features = ["full"] }
+axum = { version = "0.7.9", features = ["macros"] }
+reqwest = { version = "0.12.12", default-features = false, features = ["json", "gzip", "rustls-tls", "socks", "stream"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml = "0.9"
+regex = "1.11"
+quick-xml = "0.37"
+flate2 = "1.0"
+bytes = "1.9"
+tokio-stream = { version = "0.1.17", features = ["sync"] }
+chrono = { version = "0.4", features = ["serde"] }
+sha1 = "0.10"
+url = "2.5"
+glob = "0.3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -1,0 +1,6 @@
+.env
+docker-compose.override.yml
+rust/target/
+.DS_Store
+__pycache__/
+*.pyc

@@ -1,0 +1,39 @@
+# Self-hosted IPTV-агрегатор в одном Rust-бинаре (iptv-rs):
+#   :9191 и :9192 — Web UI без логинов, /output/m3u, /output/epg, /merged.m3u, /hdhr/*, /proxy/ts/stream/*
+#   Внутри того же процесса: HLS-чекер + FFmpeg (CPU / NVIDIA NVDEC) + нативный CV + libtesseract FFI + EPG.
+name: iptv
+
+services:
+  iptv:
+    build:
+      context: .
+      network: host
+    image: iptv-rs:local
+    container_name: iptv-rs
+    restart: unless-stopped
+    network_mode: host
+    # Для аппаратного декодирования FFmpeg NVDEC на GPU NVIDIA раскомментируйте строку ниже
+    # (либо создайте локальный docker-compose.override.yml с runtime: nvidia):
+    # runtime: nvidia
+    env_file: .env
+    environment:
+      TZ: Europe/Moscow
+      DATA_DIR: /data
+      CONFIG_DIR: /config
+      LISTEN_PORTS: "9191,9192"
+      OMP_NUM_THREADS: "1"
+      MALLOC_ARENA_MAX: "2"
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: video,compute,utility
+    volumes:
+      - iptv_data:/data
+      - ./config:/config:ro
+    mem_limit: 1024m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  iptv_data:

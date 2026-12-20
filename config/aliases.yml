@@ -1,0 +1,184 @@
+# Склейка дублей и «виртуальные» каналы с закреплёнными кнопками 1..22.
+#
+# iptv-rs объединяет ТОЛЬКО живые проверенные потоки по графу связей:
+#   tvg-id (без @SD/@HD) ↔ нормализованное имя (транслит, без HD/FHD/(1080p)/эмодзи)
+#   ↔ alt_names из iptv-org channels.json ↔ display-name из EPG.
+# Здесь задаются спортивные и федеральные каналы с фиксированными номерами и точными id из iptvx.one.
+
+virtual_channels:
+  - key: match-premier
+    name: "Матч! Премьер"
+    tvg_id: match-premier
+    group: Спорт
+    number: 1
+    aliases:
+      - "Матч! Премьер"
+      - "Матч Премьер"
+      - "Match! Premier"
+      - "Match Premier"
+      - "МатчПремьер"
+      - "id:matchpremier.ru"
+      - "id:match-premier"
+      - "id:matchpremier"
+
+  - key: match-tv
+    name: "Матч ТВ"
+    tvg_id: match-tv
+    group: Спорт
+    number: 2
+    aliases: ["Матч ТВ", "Матч! ТВ", "Match TV", "Матч!", "МатчТВ", "id:matchtv.ru", "id:match-tv", "id:matchtv"]
+
+  - key: pervy
+    name: "Первый канал"
+    tvg_id: pervy
+    group: Федеральные
+    number: 3
+    aliases: ["Первый канал", "Первый", "Channel One", "1 канал", "id:1tv.ru", "id:channelone.ru", "id:pervy", "id:pervyj"]
+
+  - key: rossia1
+    name: "Россия 1"
+    tvg_id: rossia1
+    group: Федеральные
+    number: 4
+    aliases: ["Россия 1", "Россия-1", "Russia 1", "Rossiya 1", "id:rossiya1.ru", "id:rossia1", "id:rossiya-1"]
+
+  - key: ntv
+    name: "НТВ"
+    tvg_id: ntv
+    group: Федеральные
+    number: 5
+    aliases: ["НТВ", "NTV", "id:ntv.ru", "id:ntv"]
+
+  - key: rossia-24
+    name: "Россия 24"
+    tvg_id: rossia-24
+    group: Новости
+    number: 6
+    aliases: ["Россия 24", "Россия-24", "Russia 24", "Rossiya 24", "id:rossiya24.ru", "id:rossia-24", "id:rossiya-24"]
+
+  - key: tnt
+    name: "ТНТ"
+    tvg_id: tnt
+    group: Развлекательные
+    number: 7
+    aliases: ["ТНТ", "TNT", "id:tnt.ru", "id:tnt"]
+
+  - key: sts
+    name: "СТС"
+    tvg_id: sts
+    group: Развлекательные
+    number: 8
+    aliases: ["СТС", "STS", "CTC", "id:sts.ru", "id:ctc.ru", "id:sts"]
+
+  - key: rentv
+    name: "РЕН ТВ"
+    tvg_id: rentv
+    group: Федеральные
+    number: 9
+    aliases: ["РЕН ТВ", "Рен ТВ", "РенТВ", "REN TV", "id:rentv.ru", "id:rentv", "id:ren-tv"]
+
+  - key: piatnica
+    name: "Пятница!"
+    tvg_id: piatnica
+    group: Развлекательные
+    number: 10
+    aliases: ["Пятница!", "Пятница", "Pyatnitsa", "Friday", "id:friday.ru", "id:piatnica", "id:pyatnica"]
+
+  - key: tv3-ru
+    name: "ТВ-3"
+    tvg_id: tv3-ru
+    group: Кино и сериалы
+    number: 11
+    aliases: ["ТВ-3", "ТВ 3", "ТВ3", "TV-3", "TV3", "id:tv3.ru", "id:tv3-ru"]
+
+  - key: 5kanal-ru
+    name: "Пятый канал"
+    tvg_id: 5kanal-ru
+    group: Федеральные
+    number: 12
+    aliases: ["Пятый канал", "5 канал", "5-й канал", "Pyatyy kanal", "id:5-tv.ru", "id:5kanal-ru", "id:5-kanal"]
+
+  - key: tvcentr
+    name: "ТВ Центр"
+    tvg_id: tvcentr
+    group: Федеральные
+    number: 13
+    aliases: ["ТВ Центр", "ТВЦ", "TV Center", "TVC", "id:tvc.ru", "id:tvcentr"]
+
+  - key: kultura
+    name: "Россия К"
+    tvg_id: kultura
+    group: Познавательные
+    number: 14
+    aliases: ["Россия К", "Россия-К", "Россия Культура", "Культура", "Rossiya K", "id:rossiyak.ru", "id:kultura"]
+
+  - key: zvezda
+    name: "Звезда"
+    tvg_id: zvezda
+    group: Федеральные
+    number: 15
+    aliases: ["Звезда", "Телеканал Звезда", "Zvezda", "id:tvzvezda.ru", "id:zvezda"]
+
+  - key: mir
+    name: "Мир"
+    tvg_id: mir
+    group: Федеральные
+    number: 16
+    aliases: ["Мир", "МИР", "Mir", "id:mirtv.ru", "id:mir"]
+
+  - key: otr
+    name: "ОТР"
+    tvg_id: otr
+    group: Федеральные
+    number: 17
+    aliases: ["ОТР", "Общественное телевидение России", "OTR", "id:otr-online.ru", "id:otr"]
+
+  - key: karusel
+    name: "Карусель"
+    tvg_id: karusel
+    group: Детские
+    number: 18
+    aliases: ["Карусель", "Karusel", "Carousel", "id:karusel-tv.ru", "id:karusel"]
+
+  - key: solnce
+    name: "Солнце"
+    tvg_id: solnce
+    group: Детские
+    number: 19
+    aliases: ["Солнце", "Solntse", "Solnce", "id:solntse.tv", "id:solnce"]
+
+  - key: 2na2
+    name: "2x2"
+    tvg_id: 2na2
+    group: Развлекательные
+    number: 20
+    aliases: ["2x2", "2х2", "id:2x2tv.ru", "id:2na2", "id:2x2"]
+
+  - key: super
+    name: "Суббота!"
+    tvg_id: super
+    group: Развлекательные
+    number: 21
+    aliases: ["Суббота!", "Суббота", "Subbota", "id:subbota.tv", "id:super"]
+
+  - key: domashny
+    name: "Домашний"
+    tvg_id: domashny
+    group: Развлекательные
+    number: 22
+    aliases: ["Домашний", "Domashniy", "Domashny", "id:domashniy.ru", "id:domashny"]
+
+# Нормализация групп: первое совпадение побеждает.
+groups:
+  Спорт: '(?i)(спорт|sport)'
+  Новости: '(?i)(новост|news|информац|business|бизнес)'
+  Кино и сериалы: '(?i)(кино|фильм|movie|cinema|сериал|series|^gnd\b|classic)'
+  Детские: '(?i)(дет|kids|children|мульт|cartoon|animation|family)'
+  Музыка: '(?i)(музык|music)'
+  Познавательные: '(?i)(познав|документ|docum|science|научн|educat|travel|природ|outdoor|history|истори|auto|авто)'
+  Развлекательные: '(?i)(развлек|entertain|юмор|comedy|lifestyle|шоу|culture|культур|shop|магазин|телемагазин|cooking|кулинар)'
+  Федеральные: '(?i)(эфир|общеросс|федерал|основн|general|^россия$|^russia$|^рф$|^ru$)'
+  Региональные: '(?i)(регион|местн|local|город|legislative|област|краев)'
+  Религия: '(?i)(религ|relig)'
+  СНГ: '(?i)(беларус|belarus|казах|kazakh|армен|armenia|груз|georgia|азерб|azerbaijan|узбек|uzbek|кыргыз|kyrgyz|молдов|moldova|таджик|tadjik|снг)'
+  Украина: '(?i)(украин|ukrain)'

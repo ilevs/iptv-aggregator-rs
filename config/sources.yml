@@ -1,0 +1,149 @@
+# Источники плейлистов для merge.py.
+#   priority: 0 — лучший (выше в порядке failover), 9 — худший.
+#   type: url | github | gist | iptvorg_api | glob
+#   Все источники публичные и работают без логинов. GITHUB_TOKEN в .env — необязателен
+#   (без него лимит GitHub API 60 запросов/час на IP; воркеру хватает ~10/час).
+
+check:
+  timeout: 5            # сек, на connect и на чтение (этап 1: HTTP + HLS-манифест + AES-ключ + TS sync)
+  concurrency: 64
+  segment_check: true   # проверять реальный .ts-сегмент, а не только .m3u8
+  max_backends: 15      # максимум дублей одного канала
+  dead_after_fails: 2   # ранее живую ссылку выкидываем после N провалов подряд (заглушки выкидываются сразу)
+
+cv_check:               # этап 2–4: FFmpeg (NVDEC/CPU) + нативный Rust CV + libtesseract FFI (rus+eng)
+  enabled: true
+  workers: 4            # число параллельных воркеров декодирования видеопотоков
+  sample_seconds: 2.6   # длительность сэмпла (3 кадра с шагом ~1 с для оценки движения)
+  timeout: 11           # жёсткий таймаут на один поток, сек
+  always_ocr: false     # false = умный CV-фильтр перед OCR (Tesseract только на статике/баннерах/однотонном фоне)
+  ok_ttl_hours: 6       # как часто визуально перепроверять здоровый поток
+  bad_ttl_hours: 6      # на сколько часов банить обнаруженную видео-заглушку
+  hourly_batch: 450     # плановая ротация кэша за один часовой прогон (новые URL проверяются сразу все)
+
+exclude:
+  groups: '(?i)(xxx|ххх|18\+|adult|взросл|^vod\b|vod |радио|radio)'
+  names: '(?i)(поддержи|последнее обновление|донат|support the|telegram)'
+  urls: '(?i)(^https?://(127\.|localhost|0\.0\.0\.0|192\.168\.|10\.)|/ace/getstream|acestream:|^udp:|^rtp:)'
+
+sources:
+  # ---- A. GitHub raw, пересобираются авторами ----
+  - name: freetv
+    type: url
+    url: https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8
+    priority: 1
+    # весь мир (Italy, Poland, …) не нужен — берём РФ/соседей и международные новости. Закомментируйте, чтобы взять всё.
+    include_groups: '(?i)^(russia|belarus|kazakhstan|armenia|georgia|azerbaijan|uzbekistan|kyrgyzstan|moldova|news)$'
+
+  - name: lsmacox
+    type: github             # путь определяется через GET /repos/LsMacox/iptv/contents/
+    repo: LsMacox/iptv
+    patterns: ['^playlist-working\.m3u8?$', '^playlist\.m3u8?$', '\.m3u8?$']
+    priority: 1
+
+  - name: ngrch
+    type: url
+    url: https://raw.githubusercontent.com/ngrch/iptv/main/ru.m3u
+    priority: 2
+
+  - name: m1trashka
+    type: url
+    url: https://raw.githubusercontent.com/m1trashka/tv/main/iptv.m3u
+    priority: 2
+
+  - name: iptvru_playlist
+    type: github             # версионированные имена Playlist(verNN.N).m3u — берём максимальную версию
+    repo: iptvru/iptv
+    patterns: ['^Playlist\(ver([\d.]+)\)\.m3u8?$']
+    pick: highest_version
+    priority: 3
+
+  - name: iptvru_ru
+    type: github
+    repo: iptvru/iptv
+    patterns: ['^ru\(ver([\d.]+)\)\.m3u8?$']
+    pick: highest_version
+    priority: 3
+
+  - name: blackbird
+    type: url
+    url: https://raw.githubusercontent.com/blackbirdstudiorus/IPTVPlay/main/IPTVPlay.m3u
+    priority: 2
+
+  - name: smolnp
+    type: github             # оригинальный репо удалён (404) — оставлен на случай восстановления
+    repo: smolnp/IPTVru
+    branches: [main, gh-pages]
+    dirs: [output, ""]
+    patterns: ['^IPTVru\.m3u8?$', '^IPTVstable\.m3u8?$']
+    priority: 2
+    optional: true
+
+  # ---- B. iptv-org ----
+  - name: iptvorg_streams
+    type: url
+    url: https://raw.githubusercontent.com/iptv-org/iptv/master/streams/ru.m3u
+    priority: 2
+
+  - name: iptvorg_api          # streams.json + channels.json, страна RU
+    type: iptvorg_api
+    countries: [RU]
+    priority: 2
+
+  - name: iptvorg_country      # doubo.tv/en/lists/iptv-org-ru ссылается ровно на этот файл
+    type: url
+    url: https://iptv-org.github.io/iptv/countries/ru.m3u
+    priority: 3
+
+  # ---- C. Health-verified агрегатор ----
+  - name: autom3u
+    type: url
+    url: https://a.autom3u.com/playlist/country/ru.m3u?download=1
+    priority: 1
+
+  # ---- E. Резерв / низкий приоритет ----
+  - name: spheres0
+    type: github
+    repo: spheres0/iptvru
+    branches: [gh-pages]
+    patterns: ['^IPTVru\.m3u$']
+    priority: 4
+
+  - name: akatsuki
+    type: github
+    repo: akatsukinoyami/IPTVtv
+    branches: [gh-pages]
+    patterns: ['^IPTV(ru|stable)\.m3u8?$']
+    pick: all
+    priority: 4
+
+  - name: gist_biglist
+    type: gist
+    gist: francoisjacques/0ca384a294b9078e58b29c65fda730a9
+    priority: 6
+
+  - name: bylie_cl              # catchup-days/catchup-source сохраняются в merged.m3u
+    type: url
+    url: https://raw.githubusercontent.com/bylie320/ni/main/cl.m3u
+    priority: 3
+
+  # ---- Локальные каталоги, которые наполняют другие воркеры ----
+  - name: extract               # matchpremier_extractor.py — проверенные дубли ключевых каналов
+    type: glob
+    glob: /data/sources/extract/*.m3u
+    priority: 0
+
+  - name: telegram              # telegram_grab.py (публичное превью t.me/s, без логина)
+    type: glob
+    glob: /data/sources/telegram/*.m3u
+    priority: 5
+
+# F. Xtream-панели: переменная XTREAM_SOURCES в .env (через запятую,
+#    http://host:port/get.php?username=X&password=Y&type=m3u_plus) — добавляются как
+#    источники xtream1..N с priority 1.
+
+# Каналы для matchpremier_extractor.py (ключи из aliases.yml → virtual_channels)
+extractor:
+  targets: [match-premier, match-tv]
+  min_backends: 5
+  max_backends: 15

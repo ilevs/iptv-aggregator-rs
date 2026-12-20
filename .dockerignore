@@ -1,0 +1,7 @@
+.git
+.env
+worker
+nginx
+scripts
+README.md
+rust/target

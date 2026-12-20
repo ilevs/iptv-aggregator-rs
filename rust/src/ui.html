@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>iptv-rs — Self-Hosted IPTV Агрегатор</title>
+<style>
+  :root {
+    --bg: #0b0f17;
+    --panel: #131a26;
+    --border: #222d40;
+    --text: #e6edf7;
+    --muted: #8b9bb4;
+    --accent: #3b82f6;
+    --ok: #10b981;
+    --warn: #f59e0b;
+    --bad: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text); line-height: 1.45;
+  }
+  .wrap { max-width: 1280px; margin: 0 auto; padding: 20px; }
+  header {
+    display: flex; flex-wrap: wrap; gap: 14px; align-items: center; justify-content: space-between;
+    padding-bottom: 16px; border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: 0.2px; }
+  .pill {
+    font-size: 12px; padding: 3px 9px; border-radius: 999px; background: #1c273a;
+    border: 1px solid var(--border); color: var(--muted);
+  }
+  .pill.live { color: #6ee7b7; border-color: #065f46; background: #064e3b; }
+  .pill.job { color: #fcd34d; border-color: #92400e; background: #451a03; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  button, .btn {
+    background: #1d283a; color: var(--text); border: 1px solid var(--border);
+    padding: 7px 12px; border-radius: 7px; font-size: 13px; cursor: pointer; text-decoration: none;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  button:hover, .btn:hover { background: #26354d; border-color: #3b4f70; }
+  button.primary { background: #1d4ed8; border-color: #2563eb; }
+  button.primary:hover { background: #2563eb; }
+  .links {
+    display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; font-size: 12.5px;
+  }
+  .links a {
+    color: #93c5fd; background: var(--panel); border: 1px solid var(--border);
+    padding: 5px 10px; border-radius: 6px; text-decoration: none; font-family: ui-monospace, monospace;
+  }
+  .links a:hover { border-color: var(--accent); }
+  .cards {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 12px; margin-top: 16px;
+  }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px;
+  }
+  .card .lbl { font-size: 12px; color: var(--muted); }
+  .card .val { font-size: 24px; font-weight: 700; margin-top: 4px; }
+  .card .sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .active-box {
+    margin-top: 16px; background: #0f222a; border: 1px solid #155e75; border-radius: 10px; padding: 12px 14px;
+    display: none;
+  }
+  .active-row {
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+    padding: 6px 0; border-top: 1px solid rgba(255,255,255,0.06);
+  }
+  .active-row:first-of-type { border-top: none; }
+  .toolbar {
+    display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; align-items: center;
+  }
+  input[type="search"], select {
+    background: var(--panel); color: var(--text); border: 1px solid var(--border);
+    padding: 8px 12px; border-radius: 7px; font-size: 14px; outline: none;
+  }
+  input[type="search"] { flex: 1; min-width: 220px; }
+  input[type="search"]:focus, select:focus { border-color: var(--accent); }
+  table {
+    width: 100%; border-collapse: collapse; margin-top: 12px; background: var(--panel);
+    border: 1px solid var(--border); border-radius: 10px; overflow: hidden; font-size: 13.5px;
+  }
+  th, td { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--border); }
+  th { background: #172030; color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; }
+  tr:hover td { background: rgba(255,255,255,0.02); }
+  .chno { font-family: ui-monospace, monospace; color: var(--muted); width: 54px; }
+  .ch-cell { display: flex; align-items: center; gap: 10px; }
+  .logo {
+    width: 28px; height: 28px; object-fit: contain; border-radius: 4px; background: #0b0f17; flex-shrink: 0;
+  }
+  .badge {
+    display: inline-block; font-size: 11px; padding: 2px 6px; border-radius: 4px;
+    background: #1e293b; border: 1px solid #334155; color: #cbd5e1; font-family: ui-monospace, monospace;
+  }
+  .badge.hd { color: #6ee7b7; border-color: #065f46; background: #064e3b; }
+  .srcs { font-size: 12px; color: var(--muted); max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <h1>iptv-rs</h1>
+      <span class="pill live" id="rss-pill">RAM: …</span>
+      <span class="pill" id="upd-pill">обновлено: …</span>
+      <span class="pill job" id="job-pill" style="display:none"></span>
+    </div>
+    <div class="actions">
+      <button class="primary" onclick="triggerJob('merge')">Обновить плейлисты</button>
+      <button onclick="triggerJob('epg')">Обновить EPG</button>
+      <button onclick="triggerJob('extractor')">Extractor (1–22)</button>
+    </div>
+  </header>
+
+  <div class="links">
+    <a href="/output/m3u" target="_blank">Плейлист TiviMate/Televizo: /output/m3u</a>
+    <a href="/output/epg" target="_blank">EPG XMLTV: /output/epg</a>
+    <a href="/merged.m3u" target="_blank">Прямой пул: /merged.m3u</a>
+    <a href="/hdhr/discover.json" target="_blank">Jellyfin HDHR: /hdhr</a>
+    <a href="/cv_report.json" target="_blank">Отчёт CV+OCR: /cv_report.json</a>
+    <a href="/status.json" target="_blank">/status.json</a>
+  </div>
+
+  <div class="cards">
+    <div class="card">
+      <div class="lbl">Живых каналов</div>
+      <div class="val" id="c-channels">—</div>
+      <div class="sub" id="c-groups">групп: —</div>
+    </div>
+    <div class="card">
+      <div class="lbl">Проверенных бэкендов</div>
+      <div class="val" id="c-backends">—</div>
+      <div class="sub" id="c-urls">из — уникальных URL</div>
+    </div>
+    <div class="card">
+      <div class="lbl">CV + libtesseract OCR</div>
+      <div class="val" id="c-cv">—</div>
+      <div class="sub" id="c-cv-sub">кэш: —</div>
+    </div>
+    <div class="card">
+      <div class="lbl">Телепрограмма (EPG)</div>
+      <div class="val" id="c-epg">—</div>
+      <div class="sub" id="c-epg-sub">каналов с программой: —</div>
+    </div>
+  </div>
+
+  <div class="active-box" id="active-box">
+    <div style="font-size:12.5px;color:#67e8f9;font-weight:600;margin-bottom:6px">Сейчас смотрят (Live MPEG-TS Failover Proxy)</div>
+    <div id="active-list"></div>
+  </div>
+
+  <div class="toolbar">
+    <input type="search" id="q" placeholder="Поиск канала (Матч, Первый, 2x2, Кино…)" oninput="renderTable()">
+    <select id="grp" onchange="renderTable()">
+      <option value="">Все группы</option>
+    </select>
+    <span class="pill" id="shown-cnt">0 каналов</span>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>№</th>
+        <th>Канал</th>
+        <th>Группа</th>
+        <th>Качество</th>
+        <th>Пул дублей</th>
+        <th>Действия</th>
+      </tr>
+    </thead>
+    <tbody id="tbody"></tbody>
+  </table>
+</div>
+
+<script>
+let CHANNELS = [];
+
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function triggerJob(name) {
+  await fetch('/api/trigger/' + name, {method: 'POST'});
+  setTimeout(loadStatus, 400);
+}
+
+async function switchBackend(key) {
+  await fetch('/api/channels/' + encodeURIComponent(key) + '/switch', {method: 'POST'});
+  setTimeout(loadStatus, 400);
+}
+
+async function loadStatus() {
+  try {
+    const [st, cv, epg] = await Promise.all([
+      fetch('/status.json').then(r => r.json()).catch(() => ({})),
+      fetch('/cv_report.json').then(r => r.json()).catch(() => ({})),
+      fetch('/epg_status.json').then(r => r.json()).catch(() => ({})),
+    ]);
+    document.getElementById('rss-pill').textContent = 'RAM: ' + (st.rss_mb ? st.rss_mb.toFixed(1) : '—') + ' МБ';
+    document.getElementById('upd-pill').textContent = 'сборка: ' + (st.generated_at ? st.generated_at.slice(11, 19) : '—');
+    const jp = document.getElementById('job-pill');
+    if (st.running_job) {
+      jp.style.display = '';
+      jp.textContent = 'выполняется: ' + st.running_job + '…';
+    } else {
+      jp.style.display = 'none';
+    }
+    document.getElementById('c-channels').textContent = st.channels ?? '—';
+    document.getElementById('c-backends').textContent = st.backends ?? '—';
+    document.getElementById('c-urls').textContent = 'из ' + (st.unique_urls ?? '—') + ' уникальных URL';
+    document.getElementById('c-cv').textContent = cv.total_cached ? (cv.total_cached + ' в кэше') : 'активен';
+    document.getElementById('c-cv-sub').textContent =
+      'отсеяно заглушек: ' + (st.cv_rejected_urls ?? cv.rejected_now ?? 0) + (cv.gpu_nvdec ? ' (NVDEC GPU)' : '');
+    document.getElementById('c-epg').textContent = epg.programmes ? epg.programmes.toLocaleString('ru-RU') : '—';
+    document.getElementById('c-epg-sub').textContent = 'каналов с EPG: ' + (epg.channels ?? '—');
+
+    const active = st.active_streams || [];
+    const abox = document.getElementById('active-box');
+    if (active.length > 0) {
+      abox.style.display = 'block';
+      document.getElementById('active-list').innerHTML = active.map(a => `
+        <div class="active-row">
+          <div>
+            <strong>${esc(a.name)}</strong>
+            <span class="badge hd">#${a.backend_index}/${a.backend_total} ${esc(a.backend_src)}</span>
+            ${a.res ? `<span class="badge">${esc(a.res)}</span>` : ''}
+            <span style="font-size:12px;color:var(--muted)">зрителей: ${a.viewers} · failover: ${a.switches}</span>
+          </div>
+          <button onclick="switchBackend('${esc(a.key)}')">Переключить бэкенд ↻</button>
+        </div>
+      `).join('');
+    } else {
+      abox.style.display = 'none';
+    }
+  } catch (e) {}
+}
+
+async function loadChannels() {
+  try {
+    const raw = await fetch('/channels.json').then(r => r.json());
+    CHANNELS = (raw || []).filter(c => c.backends && c.backends.length > 0);
+    const groups = [...new Set(CHANNELS.map(c => c.group || 'Разное'))].sort();
+    document.getElementById('c-groups').textContent = 'групп: ' + groups.length;
+    const sel = document.getElementById('grp');
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">Все группы (' + CHANNELS.length + ')</option>' +
+      groups.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
+    sel.value = cur;
+    renderTable();
+  } catch (e) {}
+}
+
+function renderTable() {
+  const q = document.getElementById('q').value.trim().toLowerCase();
+  const g = document.getElementById('grp').value;
+  const filtered = CHANNELS.filter(c => {
+    if (g && c.group !== g) return false;
+    if (!q) return true;
+    return c.name.toLowerCase().includes(q) || (c.tvg_id || '').toLowerCase().includes(q) || String(c.number || '') === q;
+  });
+  document.getElementById('shown-cnt').textContent = filtered.length + ' каналов';
+  const slice = filtered.slice(0, 350);
+  document.getElementById('tbody').innerHTML = slice.map(c => {
+    const b0 = c.backends[0] || {};
+    const res = b0.res ? (b0.res + (b0.fps >= 45 ? '@50' : '')) : 'live';
+    const isHd = b0.res && (b0.res.includes('1080') || b0.res.includes('720'));
+    const srcs = [...new Set(c.backends.map(b => b.src))].join(', ');
+    const logo = c.logo ? `<img class="logo" loading="lazy" src="${esc(c.logo)}" onerror="this.style.display='none'">` : '';
+    return `<tr>
+      <td class="chno">${c.number ?? '—'}</td>
+      <td><div class="ch-cell">${logo}<div><strong>${esc(c.name)}</strong>${c.tvg_id ? `<div style="font-size:11px;color:var(--muted)">${esc(c.tvg_id)}</div>` : ''}</div></div></td>
+      <td>${esc(c.group)}</td>
+      <td><span class="badge ${isHd ? 'hd' : ''}">${esc(res)}</span></td>
+      <td><span class="badge">${c.backends.length}</span> <span class="srcs" title="${esc(srcs)}">${esc(srcs)}</span></td>
+      <td style="white-space:nowrap">
+        <a class="btn" href="/proxy/ts/stream/${encodeURIComponent(c.key)}" target="_blank">Поток</a>
+        <a class="btn" href="/channel/${encodeURIComponent(c.key)}.m3u" target="_blank">.m3u</a>
+        ${c.backends.length > 1 ? `<button onclick="switchBackend('${esc(c.key)}')" title="Следующий бэкенд">↻</button>` : ''}
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+loadStatus();
+loadChannels();
+setInterval(loadStatus, 5000);
+setInterval(loadChannels, 60000);
+</script>
+</body>
+</html>
