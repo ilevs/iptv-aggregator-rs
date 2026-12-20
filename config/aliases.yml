@@ -168,17 +168,17 @@ virtual_channels:
     number: 22
     aliases: ["Домашний", "Domashniy", "Domashny", "id:domashniy.ru", "id:domashny"]
 
-# Нормализация групп: первое совпадение побеждает.
+# Нормализация специфичных групп источников (общие ярлыки GND/General/Russia/Undefined игнорируются в categories.rs).
 groups:
+  Телемагазины: '(?i)(shop|телемагазин|магазин|витрина)'
   Спорт: '(?i)(спорт|sport)'
-  Новости: '(?i)(новост|news|информац|business|бизнес)'
-  Кино и сериалы: '(?i)(кино|фильм|movie|cinema|сериал|series|^gnd\b|classic)'
+  Новости: '(?i)(новост|news|информац|business|бизнес|обществен|legislative)'
+  Кино и сериалы: '(?i)(кино|фильм|movie|cinema|сериал|series)'
   Детские: '(?i)(дет|kids|children|мульт|cartoon|animation|family)'
   Музыка: '(?i)(музык|music)'
-  Познавательные: '(?i)(познав|документ|docum|science|научн|educat|travel|природ|outdoor|history|истори|auto|авто)'
-  Развлекательные: '(?i)(развлек|entertain|юмор|comedy|lifestyle|шоу|culture|культур|shop|магазин|телемагазин|cooking|кулинар)'
-  Федеральные: '(?i)(эфир|общеросс|федерал|основн|general|^россия$|^russia$|^рф$|^ru$)'
-  Региональные: '(?i)(регион|местн|local|город|legislative|област|краев)'
-  Религия: '(?i)(религ|relig)'
-  СНГ: '(?i)(беларус|belarus|казах|kazakh|армен|armenia|груз|georgia|азерб|azerbaijan|узбек|uzbek|кыргыз|kyrgyz|молдов|moldova|таджик|tadjik|снг)'
-  Украина: '(?i)(украин|ukrain)'
+  Хобби и стиль: '(?i)(хобби|дом и стиль|кулинар|cooking|travel|путешеств|outdoor|охот|рыбал|auto|авто|fashion|мода|lifestyle|relax)'
+  Познавательные: '(?i)(познав|документ|docum|science|научн|educat|природ|history|истори|криминал)'
+  Развлекательные: '(?i)(развлек|entertain|юмор|comedy|шоу)'
+  Региональные: '(?i)(регион|местн|local|город|област|краев)'
+  Религия: '(?i)(религ|relig|ислам|православ)'
+  СНГ и мир: '(?i)(беларус|belarus|казах|kazakh|армен|armenia|груз|georgia|азерб|azerbaijan|узбек|uzbek|кыргыз|kyrgyz|молдов|moldova|таджик|tadjik|снг|украин|ukrain|international)'

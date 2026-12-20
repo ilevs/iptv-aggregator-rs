@@ -37,6 +37,7 @@ pub struct EnvConfig {
     pub extractor_extra_urls: Vec<String>,
     pub default_ua: String,
     pub github_token: String,
+    #[allow(dead_code)]
     pub first_number: u32,
     pub listen_ports: Vec<u16>,
 }
@@ -69,11 +70,11 @@ impl EnvConfig {
         let public_base_url = env_or("PUBLIC_BASE_URL", "http://127.0.0.1:9191")
             .trim_end_matches('/')
             .to_string();
-        let extra_epg = split_csv(&env_or("PLAYLIST_EXTRA_EPG", "https://iptvx.one/EPG_LITE"));
+        let extra_epg = split_csv(&env_or("PLAYLIST_EXTRA_EPG", "https://iptvx.one/EPG"));
 
         let raw_epg = env_or(
             "EPG_URLS",
-            "iptvx=https://iptvx.one/EPG_LITE,epgpw=https://epg.pw/xmltv/epg_RU.xml.gz",
+            "iptvx=https://iptvx.one/EPG,epgpw=https://epg.pw/xmltv/epg_RU.xml.gz",
         );
         let mut epg_urls = Vec::new();
         for (idx, item) in split_csv(&raw_epg).into_iter().enumerate() {

@@ -5,6 +5,7 @@
 //!   * Потоковый сборщик и фильтр XMLTV EPG;
 //!   * Встроенный планировщик (`merge` 1ч, `telegram` 1ч, `extractor` 6ч, `epg` 12ч) + CLI-подкоманды.
 
+mod categories;
 mod cluster;
 mod epg;
 mod hls_checker;
@@ -23,9 +24,10 @@ use std::time::Duration;
 use regex::Regex;
 use tracing::{error, info};
 
+use crate::categories::reclassify_cached_channels;
 use crate::cluster::{run_extractor, run_merge};
 use crate::epg::{has_epg_output, run_epg_grab};
-use crate::models::{load_sources_cfg, read_json_or, Channel, EnvConfig};
+use crate::models::{load_aliases_cfg, load_sources_cfg, read_json_or, Channel, EnvConfig};
 use crate::sources::run_telegram_grab;
 use crate::validator::{validate_pool, validate_stream, OcrPool};
 use crate::web::{build_router, spawn_background_job, AppState};
@@ -77,19 +79,12 @@ async fn run_server(env: EnvConfig) {
     let mut initial: Vec<Channel> =
         read_json_or(&env.out_dir.join("channels.json"), Vec::new());
 
-    // Если channels.json остался от старого стека без сквозной нумерации 100.., доназначаем на старте
-    let mut next_no = env.first_number.max(100);
-    let mut used: std::collections::HashSet<u32> =
-        initial.iter().filter_map(|c| c.number).collect();
-    for ch in &mut initial {
-        if ch.number.is_none() && !ch.backends.is_empty() {
-            while used.contains(&next_no) {
-                next_no += 1;
-            }
-            ch.number = Some(next_no);
-            used.insert(next_no);
-            next_no += 1;
-        }
+    let aliases = load_aliases_cfg(&env.config_dir);
+    if reclassify_cached_channels(&mut initial, &aliases, &env) {
+        info!(
+            "iptv-rs старт: перекластеризованы категории и диапазоны номеров ({} каналов)",
+            initial.len()
+        );
     }
     initial.sort_by_key(|c| c.number.unwrap_or(u32::MAX));
 

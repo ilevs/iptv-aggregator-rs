@@ -10,10 +10,11 @@ use regex::Regex;
 use serde_json::{json, Value};
 use tracing::{info, warn};
 
+use crate::categories::{assign_category_numbers, classify_channel_group, is_nsfw_channel};
 use crate::hls_checker::HlsChecker;
 use crate::m3u::{
-    clean_display_name, digits_sig, fix_homoglyphs, format_entry, has_cyrillic, m3u_header,
-    name_key, norm_tvg_id, parse_m3u, CATCHUP_KEYS,
+    clean_display_name, digits_sig, format_entry, has_cyrillic, m3u_header, name_key, norm_tvg_id,
+    parse_m3u, CATCHUP_KEYS,
 };
 use crate::models::{
     atomic_write, iso_now, load_aliases_cfg, load_sources_cfg, now_f64, read_json_or, short_hash,
@@ -276,35 +277,6 @@ fn cluster_alive(
     (dsu, vmap)
 }
 
-#[derive(serde::Deserialize, Default)]
-#[serde(default)]
-struct LegacyDispatcharrState {
-    numbers: HashMap<String, f64>,
-}
-
-fn load_persistent_numbers(env: &EnvConfig) -> HashMap<String, u32> {
-    let num_path = env.state_dir.join("channel_numbers.json");
-    let map: HashMap<String, u32> = read_json_or(&num_path, HashMap::new());
-    if !map.is_empty() {
-        return map;
-    }
-    // Бесшовная миграция со старого стека Dispatcharr: сохраняем привычные номера каналов 100..
-    let legacy: LegacyDispatcharrState =
-        read_json_or(&env.state_dir.join("dispatcharr.json"), LegacyDispatcharrState::default());
-    legacy
-        .numbers
-        .into_iter()
-        .filter_map(|(k, v)| {
-            let n = v as u32;
-            if n > 0 {
-                Some((k, n))
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
 pub fn build_channels(
     entries: &[Entry],
     verdicts: &HashMap<String, Verdict>,
@@ -347,21 +319,10 @@ pub fn build_channels(
         .iter()
         .filter_map(|(g, rx)| Regex::new(rx).ok().map(|r| (g.clone(), r)))
         .collect();
-
-    let canon_group = |raw: &str| -> String {
-        let fixed = fix_homoglyphs(raw);
-        for (name, rx) in &group_rules {
-            if rx.is_match(&fixed) {
-                return name.clone();
-            }
-        }
-        let t = fixed.trim();
-        if t.is_empty() {
-            "Разное".to_string()
-        } else {
-            t.chars().take(60).collect()
-        }
-    };
+    let db_lower: HashMap<String, IptvOrgChannel> = channels_db
+        .iter()
+        .map(|(k, v)| (k.to_lowercase(), v.clone()))
+        .collect();
 
     let epg_src_rank: HashMap<&str, usize> = epg_file
         .sources
@@ -459,22 +420,39 @@ pub fn build_channels(
                 .unwrap_or_else(|| tvg_id.clone())
         };
 
-        // 3. Группа и логотип
-        let mut grp_counts: HashMap<String, usize> = HashMap::new();
-        for e in &es {
-            if !e.group().is_empty() {
-                *grp_counts.entry(canon_group(e.group())).or_insert(0) += 1;
-            }
-        }
-        let group = if let Some(v) = vc.filter(|v| !v.group.is_empty()) {
-            v.group.clone()
+        // 3. Ключ, фильтрация 18+, многофакторная категория и логотип
+        let key = if let Some(v) = vc {
+            v.key.clone()
         } else {
-            grp_counts
-                .into_iter()
-                .max_by_key(|(_, c)| *c)
-                .map(|(g, _)| g)
-                .unwrap_or_else(|| "Разное".to_string())
+            let nk = name_key(&name);
+            let base = if !tvg_id.is_empty() {
+                &tvg_id
+            } else if !nk.is_empty() {
+                &nk
+            } else {
+                &name
+            };
+            slug(base)
         };
+
+        let raw_groups: Vec<&str> = es
+            .iter()
+            .map(|e| e.group())
+            .filter(|g| !g.is_empty())
+            .collect();
+        if vc.is_none() && is_nsfw_channel(&name, &tvg_id, &key, &raw_groups, &db_lower) {
+            continue;
+        }
+
+        let group = classify_channel_group(
+            &name,
+            &tvg_id,
+            &key,
+            vc.map(|v| v.group.as_str()),
+            &raw_groups,
+            &group_rules,
+            &db_lower,
+        );
 
         let mut es_by_prio = es.clone();
         es_by_prio.sort_by_key(|e| e.priority);
@@ -504,20 +482,6 @@ pub fn build_channels(
                 }
             }
         }
-
-        let key = if let Some(v) = vc {
-            v.key.clone()
-        } else {
-            let nk = name_key(&name);
-            let base = if !tvg_id.is_empty() {
-                &tvg_id
-            } else if !nk.is_empty() {
-                &nk
-            } else {
-                &name
-            };
-            slug(base)
-        };
 
         // 4. Сортировка бэкендов по стабильности и реальному качеству (1080p50 + звук выше SD)
         let mut sorted_alive = es;
@@ -608,51 +572,8 @@ pub fn build_channels(
         }
     }
 
-    // Сначала сортируем по закреплённым кнопкам 1..22, затем по группе и имени
-    channels.sort_by(|a, b| {
-        a.number
-            .is_none()
-            .cmp(&b.number.is_none())
-            .then_with(|| a.number.unwrap_or(u32::MAX).cmp(&b.number.unwrap_or(u32::MAX)))
-            .then_with(|| a.group.cmp(&b.group))
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-
-    // Назначаем стабильные номера 100.. остальным каналам
-    let mut saved_numbers = load_persistent_numbers(env);
-    let mut used_numbers: HashSet<u32> = channels.iter().filter_map(|c| c.number).collect();
-    let mut next_no = env.first_number.max(100);
-
-    // Сохраняем старые номера там, где они не конфликтуют с закреплёнными 1..22
-    for ch in &mut channels {
-        if ch.number.is_some() {
-            continue;
-        }
-        if let Some(&old_no) = saved_numbers.get(&ch.key) {
-            if old_no >= env.first_number && !used_numbers.contains(&old_no) {
-                ch.number = Some(old_no);
-                used_numbers.insert(old_no);
-            }
-        }
-    }
-    for ch in &mut channels {
-        if let Some(n) = ch.number {
-            saved_numbers.insert(ch.key.clone(), n);
-            continue;
-        }
-        while used_numbers.contains(&next_no) {
-            next_no += 1;
-        }
-        ch.number = Some(next_no);
-        used_numbers.insert(next_no);
-        saved_numbers.insert(ch.key.clone(), next_no);
-        next_no += 1;
-    }
-
-    let _ = write_json(&env.state_dir.join("channel_numbers.json"), &saved_numbers);
-
-    // Итоговая сортировка по номеру канала
-    channels.sort_by_key(|c| c.number.unwrap_or(u32::MAX));
+    // Назначаем стабильные номера внутри выделенных диапазонов категорий (1..22 и 100..1999)
+    assign_category_numbers(&mut channels, env);
     channels
 }
 

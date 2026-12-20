@@ -21,11 +21,20 @@ use serde_json::json;
 use tokio::io::AsyncWriteExt;
 use tracing::{error, info, warn};
 
+use crate::categories::classify_programme_genre;
 use crate::models::{
     iso_now, now_f64, read_json_or, trim_heap, write_json, Channel, EnvConfig, EpgChannelInfo,
     EpgChannelsFile,
 };
 use crate::sources::build_http_client;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProgSubTag {
+    None,
+    Title,
+    Desc,
+    Other,
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -207,11 +216,15 @@ fn filter_epg_blocking(
     }
     let all_mode = wanted.is_empty();
 
-    // Карта tvg_id -> список наших каналов для добавления номеров (GuideNumber) и иконок
+    // Карта tvg_id -> список наших каналов для добавления номеров (GuideNumber), иконок и жанра канала
     let mut curated_by_tid: HashMap<String, Vec<&Channel>> = HashMap::new();
+    let mut ch_group_by_tid: HashMap<String, String> = HashMap::new();
     for ch in channels.iter().filter(|c| !c.backends.is_empty()) {
         if !ch.tvg_id.is_empty() {
             curated_by_tid.entry(ch.tvg_id.clone()).or_default().push(ch);
+            ch_group_by_tid
+                .entry(ch.tvg_id.clone())
+                .or_insert_with(|| ch.group.clone());
         }
     }
 
@@ -222,6 +235,7 @@ fn filter_epg_blocking(
     let mut index: HashMap<String, EpgChannelInfo> = HashMap::new();
     let mut assigned: HashMap<String, String> = HashMap::new();
     let mut channel_blocks: Vec<String> = Vec::new();
+    let mut genre_counts: BTreeMap<String, usize> = BTreeMap::new();
     let prog_tmp = env.epg_dir.join(".programmes.tmp.gz");
     let mut n_prog = 0usize;
 
@@ -245,6 +259,12 @@ fn filter_epg_blocking(
             let mut in_prog_keep = false;
             let mut prog_depth = 0usize;
             let mut prog_buf: Vec<u8> = Vec::with_capacity(4096);
+            let mut cur_prog_cid = String::new();
+            let mut cur_prog_title = String::new();
+            let mut cur_prog_desc = String::new();
+            let mut cur_prog_has_year = false;
+            let mut cur_prog_has_cat = false;
+            let mut cur_prog_tag = ProgSubTag::None;
 
             loop {
                 buf.clear();
@@ -259,19 +279,88 @@ fn filter_epg_blocking(
 
                 if in_prog_keep {
                     match &ev {
-                        Event::Start(_) => prog_depth += 1,
+                        Event::Start(ref se) => {
+                            prog_depth += 1;
+                            match se.name().as_ref() {
+                                b"title" => cur_prog_tag = ProgSubTag::Title,
+                                b"desc" => cur_prog_tag = ProgSubTag::Desc,
+                                b"year" | b"date" => {
+                                    cur_prog_has_year = true;
+                                    cur_prog_tag = ProgSubTag::Other;
+                                }
+                                b"category" => {
+                                    cur_prog_has_cat = true;
+                                    cur_prog_tag = ProgSubTag::Other;
+                                }
+                                _ => cur_prog_tag = ProgSubTag::Other,
+                            }
+                        }
+                        Event::Text(ref t) => {
+                            match cur_prog_tag {
+                                ProgSubTag::Title if cur_prog_title.len() < 512 => {
+                                    cur_prog_title
+                                        .push_str(&xml_unescape(&String::from_utf8_lossy(t.as_ref())));
+                                }
+                                ProgSubTag::Desc if cur_prog_desc.len() < 1536 => {
+                                    cur_prog_desc
+                                        .push_str(&xml_unescape(&String::from_utf8_lossy(t.as_ref())));
+                                }
+                                _ => {}
+                            }
+                        }
+                        Event::CData(ref c) => {
+                            match cur_prog_tag {
+                                ProgSubTag::Title if cur_prog_title.len() < 512 => {
+                                    cur_prog_title
+                                        .push_str(&String::from_utf8_lossy(c.as_ref()));
+                                }
+                                ProgSubTag::Desc if cur_prog_desc.len() < 1536 => {
+                                    cur_prog_desc
+                                        .push_str(&String::from_utf8_lossy(c.as_ref()));
+                                }
+                                _ => {}
+                            }
+                        }
                         Event::End(_) => {
                             prog_depth = prog_depth.saturating_sub(1);
+                            cur_prog_tag = ProgSubTag::None;
                         }
                         _ => {}
                     }
-                    let _ = Writer::new(&mut prog_buf).write_event(ev);
                     if prog_depth == 0 {
+                        if !cur_prog_has_cat {
+                            let ch_grp = ch_group_by_tid
+                                .get(&cur_prog_cid)
+                                .map(|s| s.as_str())
+                                .unwrap_or("");
+                            let (ru_cat, en_cat) = classify_programme_genre(
+                                &cur_prog_title,
+                                &cur_prog_desc,
+                                cur_prog_has_year,
+                                ch_grp,
+                            );
+                            *genre_counts.entry(ru_cat.to_string()).or_insert(0) += 1;
+                            let _ = write!(
+                                prog_buf,
+                                "<category lang=\"ru\">{}</category>",
+                                xml_escape(ru_cat)
+                            );
+                            if en_cat != "General" {
+                                let _ = write!(
+                                    prog_buf,
+                                    "<category lang=\"en\">{}</category>",
+                                    xml_escape(en_cat)
+                                );
+                            }
+                        }
+                        let _ = Writer::new(&mut prog_buf).write_event(ev);
                         in_prog_keep = false;
                         prog_buf.push(b'\n');
                         let _ = prog_gz.write_all(&prog_buf);
                         prog_buf.clear();
                         n_prog += 1;
+                    } else {
+                        let _ = Writer::new(&mut prog_buf).write_event(ev);
                     }
                     continue;
                 }
@@ -326,6 +415,12 @@ fn filter_epg_blocking(
                                 if in_window {
                                     in_prog_keep = true;
                                     prog_depth = 1;
+                                    cur_prog_cid = cid;
+                                    cur_prog_title.clear();
+                                    cur_prog_desc.clear();
+                                    cur_prog_has_year = false;
+                                    cur_prog_has_cat = false;
+                                    cur_prog_tag = ProgSubTag::None;
                                     prog_buf.clear();
                                     let _ = Writer::new(&mut prog_buf).write_event(Event::Start(e.clone()));
                                 }
@@ -488,6 +583,7 @@ fn filter_epg_blocking(
             "wanted": wanted.len(),
             "channels": assigned.len(),
             "programmes": n_prog,
+            "categories": genre_counts,
             "missing_ids": missing,
         }),
     );

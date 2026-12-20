@@ -242,12 +242,28 @@ async function loadChannels() {
   try {
     const raw = await fetch('/channels.json').then(r => r.json());
     CHANNELS = (raw || []).filter(c => c.backends && c.backends.length > 0);
-    const groups = [...new Set(CHANNELS.map(c => c.group || 'Разное'))].sort();
+    const GROUP_ORDER = [
+      'Спорт','Федеральные','Кино и сериалы','Новости','Познавательные',
+      'Развлекательные','Детские','Музыка','Хобби и стиль','Религия',
+      'Региональные','СНГ и мир','Телемагазины','Часовые пояса'
+    ];
+    const counts = {};
+    for (const c of CHANNELS) {
+      const g = c.group || 'Региональные';
+      counts[g] = (counts[g] || 0) + 1;
+    }
+    const groups = Object.keys(counts).sort((a, b) => {
+      const ia = GROUP_ORDER.indexOf(a), ib = GROUP_ORDER.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b, 'ru');
+    });
     document.getElementById('c-groups').textContent = 'групп: ' + groups.length;
     const sel = document.getElementById('grp');
     const cur = sel.value;
     sel.innerHTML = '<option value="">Все группы (' + CHANNELS.length + ')</option>' +
-      groups.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
+      groups.map(g => `<option value="${esc(g)}">${esc(g)} (${counts[g]})</option>`).join('');
     sel.value = cur;
     renderTable();
   } catch (e) {}

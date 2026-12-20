@@ -22,8 +22,8 @@ cv_check:               # этап 2–4: FFmpeg (NVDEC/CPU) + нативный 
   hourly_batch: 450     # плановая ротация кэша за один часовой прогон (новые URL проверяются сразу все)
 
 exclude:
-  groups: '(?i)(xxx|ххх|18\+|adult|взросл|^vod\b|vod |радио|radio)'
-  names: '(?i)(поддержи|последнее обновление|донат|support the|telegram)'
+  groups: '(?i)(xxx|ххх|18\+|adult|взросл|эрот|erot|porn|порн|^vod\b|vod |радио|radio)'
+  names: '(?i)(поддержи|последнее обновление|донат|support the|telegram|brazzers|babes\s*tv|dorcel|digital\s*desire|reality\s*kings|passion\s*xxx|eropuls|extasy\s*tv|erox|porn\s*classic|rouge\s*tv|miami\s*tv|русская\s*ночь|шалун)'
   urls: '(?i)(^https?://(127\.|localhost|0\.0\.0\.0|192\.168\.|10\.)|/ace/getstream|acestream:|^udp:|^rtp:)'
 
 sources:
