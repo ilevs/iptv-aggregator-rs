@@ -37,6 +37,11 @@ pub struct EnvConfig {
     pub extractor_extra_urls: Vec<String>,
     pub default_ua: String,
     pub github_token: String,
+    pub gh_pages_repo: String,
+    pub gh_pages_branch: String,
+    pub gh_pages_url: String,
+    pub gh_pages_deploy_key: String,
+    pub gh_pages_token: String,
     #[allow(dead_code)]
     pub first_number: u32,
     pub listen_ports: Vec<u16>,
@@ -128,9 +133,29 @@ impl EnvConfig {
             extractor_extra_urls: split_csv(&env_or("EXTRACTOR_EXTRA_URLS", "")),
             default_ua: env_or("DEFAULT_UA", "VLC/3.0.21 LibVLC/3.0.21"),
             github_token: env_or("GITHUB_TOKEN", ""),
+            gh_pages_repo: env_or("GH_PAGES_REPO", ""),
+            gh_pages_branch: env_or("GH_PAGES_BRANCH", "gh-pages"),
+            gh_pages_url: env_or("GH_PAGES_URL", ""),
+            gh_pages_deploy_key: env_or("GH_PAGES_DEPLOY_KEY", ""),
+            gh_pages_token: env_or("GH_PAGES_TOKEN", ""),
             first_number,
             listen_ports,
         }
+    }
+
+    pub fn gh_pages_enabled(&self) -> bool {
+        !self.gh_pages_repo.is_empty()
+            && (!self.gh_pages_deploy_key.is_empty() || !self.gh_pages_token.is_empty())
+    }
+
+    pub fn resolved_gh_pages_url(&self) -> String {
+        if !self.gh_pages_url.is_empty() {
+            return self.gh_pages_url.trim_end_matches('/').to_string();
+        }
+        if let Some((owner, repo)) = self.gh_pages_repo.split_once('/') {
+            return format!("https://{}.github.io/{}", owner.to_lowercase(), repo);
+        }
+        String::new()
     }
 }
 

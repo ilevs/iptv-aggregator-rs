@@ -112,6 +112,7 @@
       <button class="primary" onclick="triggerJob('merge')">Обновить плейлисты</button>
       <button onclick="triggerJob('epg')">Обновить EPG</button>
       <button onclick="triggerJob('extractor')">Extractor (1–22)</button>
+      <button id="gh-btn" style="display:none" onclick="triggerJob('publish')">Опубликовать в GitHub Pages</button>
     </div>
   </header>
 
@@ -120,6 +121,7 @@
     <a href="/output/epg" target="_blank">EPG XMLTV: /output/epg</a>
     <a href="/merged.m3u" target="_blank">Прямой пул: /merged.m3u</a>
     <a href="/hdhr/discover.json" target="_blank">Jellyfin HDHR: /hdhr</a>
+    <a id="gh-link" style="display:none" href="#" target="_blank">GitHub Pages ↗</a>
     <a href="/cv_report.json" target="_blank">Отчёт CV+OCR: /cv_report.json</a>
     <a href="/status.json" target="_blank">/status.json</a>
   </div>
@@ -216,6 +218,18 @@ async function loadStatus() {
       'отсеяно заглушек: ' + (st.cv_rejected_urls ?? cv.rejected_now ?? 0) + (cv.gpu_nvdec ? ' (NVDEC GPU)' : '');
     document.getElementById('c-epg').textContent = epg.programmes ? epg.programmes.toLocaleString('ru-RU') : '—';
     document.getElementById('c-epg-sub').textContent = 'каналов с EPG: ' + (epg.channels ?? '—');
+
+    const ghBtn = document.getElementById('gh-btn');
+    const ghLink = document.getElementById('gh-link');
+    if (st.gh_pages && st.gh_pages.enabled) {
+      ghBtn.style.display = '';
+      ghLink.style.display = '';
+      ghLink.href = st.gh_pages.url || st.gh_pages.playlist_url || '#';
+      ghLink.textContent = 'GitHub Pages' + (st.gh_pages.published_at ? ' (' + st.gh_pages.published_at.slice(11, 16) + ')' : '') + ' ↗';
+    } else {
+      ghBtn.style.display = 'none';
+      ghLink.style.display = 'none';
+    }
 
     const active = st.active_streams || [];
     const abox = document.getElementById('active-box');

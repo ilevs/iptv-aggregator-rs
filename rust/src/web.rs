@@ -28,6 +28,7 @@ use crate::epg::{has_epg_output, run_epg_grab};
 use crate::m3u::{encode_path_segment, format_entry, m3u_header, render_output_m3u};
 use crate::models::{read_json_or, rss_mb, Channel, EnvConfig};
 use crate::proxy::ProxyManager;
+use crate::publish::run_publish;
 use crate::sources::run_telegram_grab;
 
 const UI_HTML: &str = include_str!("ui.html");
@@ -114,17 +115,32 @@ pub fn spawn_background_job(state: Arc<AppState>, job: &'static str) -> bool {
                     *state_c.running_job.write().await = Some("epg".to_string());
                     run_epg_grab(&state_c.env).await;
                 }
+                if state_c.env.gh_pages_enabled() {
+                    *state_c.running_job.write().await = Some("publish".to_string());
+                    let _ = run_publish(&state_c.env).await;
+                }
             }
             "epg" => {
                 run_epg_grab(&state_c.env).await;
+                if state_c.env.gh_pages_enabled() {
+                    *state_c.running_job.write().await = Some("publish".to_string());
+                    let _ = run_publish(&state_c.env).await;
+                }
             }
             "extractor" => {
                 run_extractor(&state_c.env).await;
                 let chs = run_merge(&state_c.env, false).await;
                 state_c.set_channels(chs).await;
+                if state_c.env.gh_pages_enabled() {
+                    *state_c.running_job.write().await = Some("publish".to_string());
+                    let _ = run_publish(&state_c.env).await;
+                }
             }
             "telegram" => {
                 run_telegram_grab(&state_c.env).await;
+            }
+            "publish" => {
+                let _ = run_publish(&state_c.env).await;
             }
             _ => {}
         }
@@ -720,6 +736,20 @@ async fn status_json(State(state): State<Arc<AppState>>) -> impl IntoResponse {
             "active_streams".to_string(),
             json!(state.proxy.active_streams()),
         );
+        if state.env.gh_pages_enabled() {
+            let pages_url = state.env.resolved_gh_pages_url();
+            let mut pub_st: Value =
+                read_json_or(&state.env.state_dir.join("publish_status.json"), json!({}));
+            if let Some(pobj) = pub_st.as_object_mut() {
+                pobj.insert("enabled".to_string(), json!(true));
+                pobj.entry("url").or_insert_with(|| json!(pages_url));
+                pobj.entry("playlist_url")
+                    .or_insert_with(|| json!(format!("{pages_url}/playlist.m3u")));
+                pobj.entry("epg_url")
+                    .or_insert_with(|| json!(format!("{pages_url}/epg.xml.gz")));
+            }
+            obj.insert("gh_pages".to_string(), pub_st);
+        }
     }
     Json(val)
 }
@@ -754,6 +784,7 @@ async fn api_trigger(
         "epg" => "epg",
         "extractor" => "extractor",
         "telegram" => "telegram",
+        "publish" => "publish",
         _ => return (StatusCode::BAD_REQUEST, "unknown job").into_response(),
     };
     spawn_background_job(state, static_job);

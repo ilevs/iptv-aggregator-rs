@@ -117,6 +117,27 @@ services:
 
 ---
 
+## Бесплатная публикация плейлиста в интернет (GitHub Pages)
+
+Чтобы смотреть проверенный плейлист вне домашней сети (на даче, в поездке, с телефона или поделиться ссылкой) **без открытия домашних портов и без нагрузки на домашний аплинк**, `iptv-rs` умеет автоматически публиковать статическую витрину в ветку `gh-pages` после каждого обновления каналов или телепрограммы (`merge` / `epg` / `extractor`):
+
+* **Готовая публичная витрина:** https://ilevs.github.io/iptv-aggregator-rs/
+* **Плейлист (1 канал = лучший проверенный HD-поток):** https://ilevs.github.io/iptv-aggregator-rs/playlist.m3u
+* **Телепрограмма XMLTV (с описаниями и жанрами):** https://ilevs.github.io/iptv-aggregator-rs/epg.xml.gz (или `.../epg.xml`)
+* **Полный пул со всеми резервными дублями и `catchup`:** https://ilevs.github.io/iptv-aggregator-rs/merged.m3u
+
+Как это устроено:
+1. В публикуемые файлы попадают только прямые проверенные CDN-потоки (со спасёнными заголовками `#EXTVLCOPT` для Televizo/TiviMate/VLC и `#EXTHTTP` для `ottplay-android`), а `url-tvg` автоматически указывает на GitHub Pages — локальные IP-адреса сервера никогда не попадают в публичный репозиторий.
+2. Сборка выполняется в RAM (`/dev/shm/iptv_ghpages`) и пушится **одиночным orphan-коммитом** (`git push --force HEAD:gh-pages`), поэтому история Git не раздувается от ежечасных обновлений `epg.xml.gz`.
+3. Для включения создайте SSH Deploy Key с правом записи только в ваш репозиторий и укажите в `.env`:
+   ```dotenv
+   GH_PAGES_REPO=owner/iptv-aggregator-rs
+   GH_PAGES_DEPLOY_KEY=/data/state/gh_pages_ed25519
+   ```
+   Принудительная публикация вручную: `docker exec iptv-rs iptv-rs publish` или `curl -X POST http://127.0.0.1:9191/api/trigger/publish`.
+
+---
+
 ## CLI и диагностика
 
 Бинарь `iptv-rs` поддерживает прямые подкоманды для ручной диагностики и отладки валидатора:
@@ -159,10 +180,12 @@ curl -X POST http://127.0.0.1:9191/api/channels/match-tv/switch
 | [`rust/src/m3u.rs`](rust/src/m3u.rs) | Парсер и генератор M3U (`#EXTVLCOPT`, `#EXTHTTP`, `url\|...`, `catchup-*`), транслитерация и чистка гомоглифов |
 | [`rust/src/sources.rs`](rust/src/sources.rs) | Загрузка источников (HTTP, GitHub API `highest_version`, Gist, `iptv-org`, `glob`, `t.me/s`) |
 | [`rust/src/hls_checker.rs`](rust/src/hls_checker.rs) | Асинхронный HLS-чекер с per-host circuit-breaker, проверкой AES-128 и спасением `User-Agent`/`Referer` |
-| [`rust/src/validator.rs`](rust/src/validator.rs) | Декодирование PPM через FFmpeg, нативные CV-детекторы и пул движков `libtesseract.so.5` C-FFI (`8x8 CLAHE + Otsu`) |
-| [`rust/src/cluster.rs`](rust/src/cluster.rs) | DSU-кластеризация живых потоков, голосование метаданных, ранжирование качества и `extractor` |
-| [`rust/src/epg.rs`](rust/src/epg.rs) | Потоковый загрузчик и фильтр XMLTV (`quick-xml` + `flate2`, `ETag` / `Last-Modified`) |
-| [`rust/src/proxy.rs`](rust/src/proxy.rs) | Мультикаст live MPEG-TS прокси с выравниванием по 188 байт и автофолбэком |
+| [`rust/src/validator.rs`](rust/src/validator.rs) | Декодирование PPM через FFmpeg, нативные CV-детекторы и пул движков `libtesseract.so.5` C-FFI (`PSM 11`, `8x8 CLAHE + Otsu`) |
+| [`rust/src/categories.rs`](rust/src/categories.rs) | NSFW-фильтр, классификатор каналов по 14 категориям (с выделенными диапазонами номеров) и жанровый теггер передач |
+| [`rust/src/cluster.rs`](rust/src/cluster.rs) | DSU-кластеризация живых потоков, кросс-канальный `dHash`-детектор промо-заглушек, ранжирование качества и `extractor` |
+| [`rust/src/epg.rs`](rust/src/epg.rs) | Потоковый загрузчик и фильтр XMLTV (`quick-xml` + `flate2`, `ETag` / `Last-Modified`, обогащение `<category>`) |
+| [`rust/src/proxy.rs`](rust/src/proxy.rs) | Двухрежимный стриминг-прокси (in-memory Live HLS `/dev/shm` + непрерывный 188-байтный MPEG-TS) с автофолбэком |
+| [`rust/src/publish.rs`](rust/src/publish.rs) | Автопубликация статических `playlist.m3u`, `merged.m3u`, `epg.xml.gz` и витрины `index.html` в orphan-ветку `gh-pages` |
 | [`rust/src/web.rs`](rust/src/web.rs), [`rust/src/ui.html`](rust/src/ui.html) | HTTP-сервер Axum, эмуляция HDHomeRun и веб-интерфейс |
 
 ---

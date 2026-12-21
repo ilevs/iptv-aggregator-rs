@@ -12,6 +12,7 @@ mod hls_checker;
 mod m3u;
 mod models;
 mod proxy;
+mod publish;
 mod sources;
 mod validator;
 mod web;
@@ -28,6 +29,7 @@ use crate::categories::reclassify_cached_channels;
 use crate::cluster::{run_extractor, run_merge};
 use crate::epg::{has_epg_output, run_epg_grab};
 use crate::models::{load_aliases_cfg, load_sources_cfg, read_json_or, Channel, EnvConfig};
+use crate::publish::run_publish;
 use crate::sources::run_telegram_grab;
 use crate::validator::{validate_pool, validate_stream, OcrPool};
 use crate::web::{build_router, spawn_background_job, AppState};
@@ -62,13 +64,19 @@ async fn main() {
         "telegram" => {
             run_telegram_grab(&env).await;
         }
+        "publish" => {
+            if let Err(e) = run_publish(&env).await {
+                error!("publish: {e}");
+                std::process::exit(1);
+            }
+        }
         "validate" => {
             let code = cli_validate(&env, &args[1..]).await;
             std::process::exit(code);
         }
         other => {
             eprintln!(
-                "Неизвестная команда: {other}\nИспользование: iptv-rs [serve | merge [--force-cv] | epg | extractor | telegram | validate --url <URL> | validate --pattern <REGEX>]"
+                "Неизвестная команда: {other}\nИспользование: iptv-rs [serve | merge [--force-cv] | epg | extractor | telegram | publish | validate --url <URL> | validate --pattern <REGEX>]"
             );
             std::process::exit(2);
         }

@@ -26,7 +26,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 RUN apt-get -o Acquire::ForceIPv4=true update && \
     apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends \
-      ca-certificates curl tzdata ffmpeg \
+      ca-certificates curl tzdata ffmpeg git openssh-client \
       libtesseract5 tesseract-ocr-rus tesseract-ocr-eng && \
     rm -rf /var/lib/apt/lists/*
 
