@@ -79,8 +79,8 @@ impl TessEngine {
                 TessBaseAPIDelete(ptr);
                 return None;
             }
-            // PSM 6 = Assume a single uniform block of text
-            TessBaseAPISetPageSegMode(ptr, 6);
+            // PSM 11 = Sparse text: находит разрозненные надписи на промо-постерах с QR-кодами и иконками
+            TessBaseAPISetPageSegMode(ptr, 11);
             let k_dbg = CString::new("debug_file").unwrap();
             let v_dbg = CString::new("/dev/null").unwrap();
             TessBaseAPISetVariable(ptr, k_dbg.as_ptr(), v_dbg.as_ptr());
@@ -186,6 +186,16 @@ fn hard_slate_patterns() -> &'static Vec<Regex> {
             r"(?i)вещани[ея]\s+(?:временно\s+)?(?:прекращен|приостановлен|завершен|остановлен|ограничен)",
             r"(?i)трансляци[яи]\s+(?:временно\s+)?(?:прекращен|приостановлен|завершен|окончен|недоступ)",
             r"(?i)откройте\s+(?:его\s+|канал\s+)?в\s+официальном\s+приложени",
+            r"(?i)(?:смотрите|смотреть)\s+(?:телеканалы|каналы|тв|эфир|трансляци\w*).*?(?:в\s+приложени|на\s+сайте)",
+            r"(?i)(?:телеканалы|каналы)\s+на\s+телевизоре\s+в\s+приложени",
+            r"(?i)в\s+приложени[ия]\s+(?:cinerama|wink|кинопоиск|kinopoisk|иви|ivi|okko|смотр[её]шк|триколор|билайн|мегафон|мтс|kion|premier|start)",
+            r"(?i)(?:сканируйте|отсканируйте|наведите\s+камеру\s+на)\s+qr[\s\-]*код",
+            r"(?i)чтобы\s+скачать\s+приложени",
+            r"(?i)\b\d{2,3}\+\s*(?:телеканал\w*|telekanal\w*)\b",
+            r"(?i)\b\d+\s*(?:дней|дня|день|kun)\s*(?:за|—|-)\s*\d+\s*(?:руб|uzs|сум|kzt|тенге)\b",
+            r"(?i)(?:telekanallarni\s+tomosha\s+qiling|qr[\s\-]*kodni\s+skaner|ilovasida\s+televizorda)",
+            r"(?i)\bcinerama\.uz(?:/tv)?\b",
+            r"(?i)\bmcr\s+shabolovka\b",
             r"(?i)(?:подписк\w+|плейлист\w*|токен\w*|ссылк\w*|тариф\w*)\s+(?:ваш\w+\s+)?(?:истек|устарел|заблокирован|закончил|неактив)",
             r"(?i)(?:оплатите|продлите|оформите|активируйте)\s+(?:подписк|доступ|тариф)",
             r"(?i)(?:обновите|скачайте\s+новый)\s+плейлист",
@@ -1126,22 +1136,18 @@ fn otsu_threshold_inplace(buf: &mut [u8]) {
     }
 }
 
-/// Строит сдвоенный grayscale-холст 860px шириной:
-/// верх = CLAHE(gray) для тёмного текста на светлом,
-/// низ  = Otsu(CLAHE(255 - gray)) для белого текста на тёмных заставках (`iptv2022` и др.).
+/// Строит сдвоенный grayscale-холст 1080px шириной:
+/// верх = CLAHE(gray) для тёмного/цветного текста на сложном фоне,
+/// низ  = чистый Otsu(255 - gray) БЕЗ локального CLAHE (чтобы не раздувать шум сжатия на чёрных
+///        заставках `iptv2022` и тёмных промо-банерах `cinerama.uz`).
 fn build_ocr_canvas(frame: &RgbFrame) -> (Vec<u8>, usize, usize) {
     let raw_gray = frame.to_gray();
-    let target_w = 860usize;
-    let target_h = ((raw_gray.height * target_w) / raw_gray.width.max(1)).max(64);
+    let target_w = 1080usize;
+    let target_h = ((raw_gray.height * target_w) / raw_gray.width.max(1)).max(80);
     let gray = raw_gray.resize_bilinear(target_w, target_h);
 
-    let direct = clahe_8x8(&gray, 2.5);
-    let inv_gray = GrayImg {
-        width: target_w,
-        height: target_h,
-        data: gray.data.iter().map(|&v| 255u8.wrapping_sub(v)).collect(),
-    };
-    let mut inv_bin = clahe_8x8(&inv_gray, 2.5);
+    let direct = clahe_8x8(&gray, 2.2);
+    let mut inv_bin: Vec<u8> = gray.data.iter().map(|&v| 255u8.wrapping_sub(v)).collect();
     otsu_threshold_inplace(&mut inv_bin);
 
     let sep_h = 24usize;
@@ -1349,8 +1355,8 @@ pub async fn validate_stream(
             }
         }
 
-        // 5. Статичная заставка-заглушка без движения
-        if frames.len() >= 2 && motion_mad < 0.22 && dhash_dist == 0 && top2_bg > 0.85 && entropy < 1.5 {
+        // 5. Статичная заставка-заглушка без движения (с допуском на шум квантования H.264 240p)
+        if frames.len() >= 2 && motion_mad < 0.65 && dhash_dist <= 1 && top2_bg > 0.88 && entropy < 1.35 {
             return CVResult {
                 ok: false,
                 kind: "static_slate".to_string(),
@@ -1471,12 +1477,17 @@ pub async fn validate_pool(
         }
         let ck = cv_cache_key(&url, &headers);
         let prev = cache.get(&ck).or_else(|| cache.get(&url));
-        if force_all || is_prio || prev.is_none() {
+        if force_all || prev.is_none() {
             urgent.push((url, headers, ck));
             continue;
         }
         let p = prev.unwrap();
         let age = now - p.checked_at;
+        let prio_ok_ttl = ok_ttl.min(7200.0);
+        if is_prio && age >= if p.ok { prio_ok_ttl } else { bad_ttl } {
+            urgent.push((url, headers, ck));
+            continue;
+        }
         let ttl = if p.ok { ok_ttl } else { bad_ttl };
         if age >= ttl {
             due.push((p.checked_at, url, headers, ck));

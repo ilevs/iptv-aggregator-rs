@@ -9,6 +9,7 @@ use std::time::Instant;
 use regex::Regex;
 use serde_json::{json, Value};
 use tracing::{info, warn};
+use url::Url;
 
 use crate::categories::{assign_category_numbers, classify_channel_group, is_nsfw_channel};
 use crate::hls_checker::HlsChecker;
@@ -18,7 +19,7 @@ use crate::m3u::{
 };
 use crate::models::{
     atomic_write, iso_now, load_aliases_cfg, load_sources_cfg, now_f64, read_json_or, short_hash,
-    trim_heap, write_json, AliasesConfig, Channel, ChannelBackend, Entry, EnvConfig,
+    trim_heap, write_json, AliasesConfig, CVResult, Channel, ChannelBackend, Entry, EnvConfig,
     EpgChannelInfo, EpgChannelsFile, HealthEntry, IptvOrgChannel, SourcesConfig, Verdict,
     VirtualChannelSpec,
 };
@@ -26,7 +27,7 @@ use crate::sources::{
     build_http_client, dedupe_urls, fetch_all_sources, global_filter, load_iptvorg_api_entries,
     load_iptvorg_channels,
 };
-use crate::validator::{validate_pool, validate_stream, OcrPool};
+use crate::validator::{cv_cache_key, validate_pool, validate_stream, OcrPool};
 
 struct Dsu {
     p: HashMap<String, String>,
@@ -696,6 +697,187 @@ pub fn write_outputs(
     let _ = write_json(&env.out_dir.join("status.json"), &Value::Object(status_obj));
 }
 
+fn base_brand_key(raw_name: &str) -> String {
+    let head = raw_name.split('|').next().unwrap_or(raw_name);
+    let nk = name_key(head);
+    let filtered: Vec<&str> = nk
+        .split_whitespace()
+        .filter(|w| {
+            !w.starts_with('+')
+                && !matches!(
+                    *w,
+                    "orbita" | "int" | "international" | "plus" | "plius" | "msk"
+                )
+        })
+        .collect();
+    filtered.join(" ")
+}
+
+/// Отбраковывает промо-ролики и технические заставки, которые транслируют один и тот же
+/// малоподвижный видеокадр (`dHash` с расстоянием Хэмминга <= 3 и `motion_mad < 6.5`) сразу
+/// на несколько РАЗНЫХ телеканалов (например, рекламная петля `cinerama.uz` и её рестримеры).
+fn reject_cross_channel_duplicate_slates(
+    entries: &[Entry],
+    verdicts: &mut HashMap<String, Verdict>,
+    new_health: &mut HashMap<String, HealthEntry>,
+    env: &EnvConfig,
+) -> usize {
+    struct Cand {
+        url: String,
+        ck: String,
+        host: String,
+        brand: String,
+        dhash: u64,
+        top2_bg: f32,
+    }
+
+    let mut cands: Vec<Cand> = Vec::new();
+    for e in entries {
+        let Some(v) = verdicts.get(&e.url) else {
+            continue;
+        };
+        if !v.alive {
+            continue;
+        }
+        let Some(ref cv) = v.cv else {
+            continue;
+        };
+        if !cv.ok || cv.motion_mad >= 6.5 || cv.dhash.is_empty() {
+            continue;
+        }
+        let Ok(dh) = u64::from_str_radix(&cv.dhash, 16) else {
+            continue;
+        };
+        if dh == 0 || dh == u64::MAX {
+            continue;
+        }
+        let brand = base_brand_key(&e.name);
+        if brand.is_empty() {
+            continue;
+        }
+        let host = Url::parse(&e.url)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+            .unwrap_or_default();
+        let hdr = if !v.headers.is_empty() {
+            &v.headers
+        } else {
+            &e.headers
+        };
+        let ck = cv_cache_key(&e.url, hdr);
+        cands.push(Cand {
+            url: e.url.clone(),
+            ck,
+            host,
+            brand,
+            dhash: dh,
+            top2_bg: cv.top2_bg,
+        });
+    }
+
+    if cands.len() < 2 {
+        return 0;
+    }
+
+    // DSU по индексам кандидатов с расстоянием Хэмминга dHash <= 3
+    let n = cands.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find_idx(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if (cands[i].dhash ^ cands[j].dhash).count_ones() <= 3 {
+                let ri = find_idx(&mut parent, i);
+                let rj = find_idx(&mut parent, j);
+                if ri != rj {
+                    parent[rj] = ri;
+                }
+            }
+        }
+    }
+
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..n {
+        let r = find_idx(&mut parent, i);
+        groups.entry(r).or_default().push(i);
+    }
+
+    let cache_path = env.state_dir.join("cv_health.json");
+    let mut cv_cache: HashMap<String, CVResult> = read_json_or(&cache_path, HashMap::new());
+    let mut cache_dirty = false;
+    let mut rejected = 0usize;
+
+    for idxs in groups.values() {
+        if idxs.len() < 2 {
+            continue;
+        }
+        let global_brands: HashSet<&str> = idxs.iter().map(|&i| cands[i].brand.as_str()).collect();
+        let mut by_host: HashMap<&str, HashSet<&str>> = HashMap::new();
+        for &i in idxs {
+            if !cands[i].host.is_empty() {
+                by_host
+                    .entry(cands[i].host.as_str())
+                    .or_default()
+                    .insert(cands[i].brand.as_str());
+            }
+        }
+        let same_host_multi = by_host.values().any(|bs| bs.len() >= 2)
+            && idxs.iter().any(|&i| cands[i].top2_bg > 0.58);
+
+        if global_brands.len() < 3 && !same_host_multi {
+            continue;
+        }
+
+        let reason_short = format!(
+            "одинаковая видео-заглушка сразу на {} разных каналах",
+            global_brands.len()
+        );
+        let sample_brands: Vec<&str> = global_brands.iter().copied().take(5).collect();
+        info!(
+            "CV dHash-детектор отсеял общую видео-заглушку ({} URL, {} каналов: {:?})",
+            idxs.len(),
+            global_brands.len(),
+            sample_brands
+        );
+
+        for &i in idxs {
+            let c = &cands[i];
+            if let Some(v) = verdicts.get_mut(&c.url) {
+                if v.alive {
+                    v.alive = false;
+                    v.reason = format!("cv:duplicate_slate: {reason_short}");
+                    rejected += 1;
+                }
+                if let Some(ref mut cv) = v.cv {
+                    cv.ok = false;
+                    cv.kind = "duplicate_slate".to_string();
+                    cv.reason = reason_short.clone();
+                }
+            }
+            if let Some(h) = new_health.get_mut(&c.url) {
+                h.last_ok = None;
+                h.reason = format!("cv:duplicate_slate: {reason_short}");
+            }
+            if let Some(ce) = cv_cache.get_mut(&c.ck) {
+                ce.ok = false;
+                ce.kind = "duplicate_slate".to_string();
+                ce.reason = reason_short.clone();
+                cache_dirty = true;
+            }
+        }
+    }
+
+    if cache_dirty {
+        let _ = write_json(&cache_path, &cv_cache);
+    }
+    rejected
+}
+
 pub async fn run_merge(env: &EnvConfig, force_cv: bool) -> Vec<Channel> {
     let t0 = Instant::now();
     let cfg = load_sources_cfg(&env.config_dir);
@@ -875,6 +1057,14 @@ pub async fn run_merge(env: &EnvConfig, force_cv: bool) -> Vec<Channel> {
             }
         }
     }
+
+    // Этап 4.5: кросс-канальный детектор одинаковых видео-заглушек / промо-петель по dHash.
+    // Два и более РАЗНЫХ телеканала не могут одновременно транслировать один и тот же малоподвижный
+    // кадр (расстояние Хэмминга dHash <= 3): это всегда промо-ролик оператора (cinerama.uz и рестримеры),
+    // баннер «канал недоступен» или матрас/заставка ГЦП.
+    let dup_rejected = reject_cross_channel_duplicate_slates(&entries, &mut verdicts, &mut new_health, env);
+    cv_rejected_n += dup_rejected;
+
     let _ = write_json(&health_path, &new_health);
 
     let alive_n = verdicts.values().filter(|v| v.alive).count();

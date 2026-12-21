@@ -105,9 +105,10 @@ pub fn spawn_background_job(state: Arc<AppState>, job: &'static str) -> bool {
         };
         *state_c.running_job.write().await = Some(job.to_string());
         match job {
-            "merge" => {
+            "merge" | "merge-force" => {
+                let force_cv = job == "merge-force";
                 run_telegram_grab(&state_c.env).await;
-                let chs = run_merge(&state_c.env, false).await;
+                let chs = run_merge(&state_c.env, force_cv).await;
                 state_c.set_channels(chs).await;
                 if !has_epg_output(&state_c.env.out_dir) {
                     *state_c.running_job.write().await = Some("epg".to_string());
@@ -749,6 +750,7 @@ async fn api_trigger(
 ) -> Response {
     let static_job: &'static str = match job.as_str() {
         "merge" => "merge",
+        "merge-force" => "merge-force",
         "epg" => "epg",
         "extractor" => "extractor",
         "telegram" => "telegram",
