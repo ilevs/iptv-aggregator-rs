@@ -122,7 +122,7 @@ impl EnvConfig {
             epg_past_hours: env_parse("EPG_PAST_HOURS", 12),
             epg_future_days: env_parse("EPG_FUTURE_DAYS", 8),
             xtream_sources: split_csv(&env_or("XTREAM_SOURCES", "")),
-            telegram_channels: split_csv(&env_or("TELEGRAM_CHANNELS", "iptv_list_m3u"))
+            telegram_channels: split_csv(&env_or("TELEGRAM_CHANNELS", "iptv_list_m3u,iptv_aggregator"))
                 .into_iter()
                 .map(|c| c.trim_start_matches('@').to_string())
                 .filter(|c| !c.is_empty())

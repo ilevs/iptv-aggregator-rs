@@ -504,6 +504,22 @@ async fn run_ffmpeg_once(
     match tokio::time::timeout(Duration::from_secs_f64(hard_timeout), read_fut).await {
         Ok((out_buf, err_buf, rc)) => {
             let err_str = String::from_utf8_lossy(&err_buf).into_owned();
+            // Защита от зашифрованных CENC/Widevine DASH-потоков, где H.264 заголовки открыты,
+            // а зашифрованные AES-CTR макроблоки декодируются в цветной шум с потоком ошибок MB/AAC
+            let mb_errs = err_str.matches("error while decoding MB").count();
+            let intra_errs = err_str.matches("top block unavailable").count();
+            let pkt_errs = err_str
+                .matches("Error submitting packet to decoder: Invalid data found")
+                .count();
+            if (mb_errs >= 6 && intra_errs >= 4) || pkt_errs >= 8 {
+                let meta = parse_ffmpeg_meta(&err_str);
+                return (
+                    Vec::new(),
+                    meta,
+                    "поток зашифрован DRM/CENC без ключа".to_string(),
+                    err_str,
+                );
+            }
             let frames = parse_ppms(&out_buf);
             let meta = parse_ffmpeg_meta(&err_str);
             let hint = summarize_ffmpeg_error(&err_str, rc);

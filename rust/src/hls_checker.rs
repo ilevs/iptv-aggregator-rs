@@ -45,6 +45,94 @@ fn retryable_http_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^(?:variant |segment )?http (?:400|401|403|405|406|429|451)$").unwrap())
 }
 
+fn mpd_adapt_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?is)<AdaptationSet\b[^>]*>.*?</AdaptationSet>").unwrap())
+}
+
+fn mpd_drm_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:<ContentProtection\b|cenc:default_KID|edef8ba9-79d6-4ace-a3c8-27dcd51d21ed|9a04f079-9840-4286-ab92-e65be0885f95)")
+            .unwrap()
+    })
+}
+
+fn check_mpd_manifest(text: &str, lat: u32) -> CheckResult {
+    let low = text.to_ascii_lowercase();
+    if let Some(mpd_pos) = low.find("<mpd") {
+        let open_end = low[mpd_pos..]
+            .find('>')
+            .map(|i| mpd_pos + i)
+            .unwrap_or(low.len());
+        let mpd_tag = &low[mpd_pos..open_end];
+        if mpd_tag.contains("type=\"static\"") || mpd_tag.contains("type='static'") {
+            return CheckResult {
+                ok: false,
+                latency_ms: lat,
+                reason: "stub: VOD/static MPD вместо live-эфира".to_string(),
+                ..Default::default()
+            };
+        }
+    }
+
+    if !low.contains("<representation")
+        || (!low.contains("<segmenttemplate")
+            && !low.contains("<segmentlist")
+            && !low.contains("<baseurl"))
+    {
+        return CheckResult {
+            ok: false,
+            latency_ms: lat,
+            reason: "пустой MPD без сегментов".to_string(),
+            ..Default::default()
+        };
+    }
+
+    // Проверяем видео-дорожки на DRM (Widevine / PlayReady / CENC без ключа):
+    // FFmpeg без ключа декодирует CENC-потоки в цветной шум макроблоков, поэтому
+    // пропускаем на этап 2 только MPD, где есть хотя бы один открытый (clear) видео AdaptationSet.
+    let mut saw_video_adapt = false;
+    let mut saw_clear_video_adapt = false;
+    for m in mpd_adapt_re().find_iter(text) {
+        let block = m.as_str();
+        let head_end = block.find('>').unwrap_or(block.len());
+        let open_tag = block[..head_end].to_ascii_lowercase();
+        let block_low = block.to_ascii_lowercase();
+        let is_video = open_tag.contains("contenttype=\"video\"")
+            || open_tag.contains("mimetype=\"video/")
+            || (!open_tag.contains("audio")
+                && !open_tag.contains("text")
+                && !open_tag.contains("application")
+                && (block_low.contains("mimetype=\"video/") || block_low.contains("height=\"")));
+        if is_video {
+            saw_video_adapt = true;
+            if !mpd_drm_re().is_match(block) {
+                saw_clear_video_adapt = true;
+            }
+        }
+    }
+
+    if (saw_video_adapt && !saw_clear_video_adapt)
+        || (!saw_video_adapt && mpd_drm_re().is_match(text))
+    {
+        return CheckResult {
+            ok: false,
+            latency_ms: lat,
+            reason: "drm: MPEG-DASH CENC/Widevine без ключа".to_string(),
+            ..Default::default()
+        };
+    }
+
+    CheckResult {
+        ok: true,
+        latency_ms: lat,
+        reason: "ok".to_string(),
+        method: "mpd".to_string(),
+        ..Default::default()
+    }
+}
+
 #[derive(Default)]
 struct HostHealth {
     ok_count: u32,
@@ -268,6 +356,7 @@ impl HlsChecker {
                         let trimmed = trim_bom_ws(&body);
                         if !trimmed.starts_with(b"#EXTM3U")
                             && !trimmed.starts_with(b"<?xml")
+                            && !trimmed.starts_with(b"<MPD")
                             && !trimmed.starts_with(b"<!")
                             && !trimmed.starts_with(b"<html")
                             && !trimmed.starts_with(b"<HTML")
@@ -510,14 +599,15 @@ impl HlsChecker {
             });
         }
 
-        if head.starts_with(b"<?xml") && r.body[..r.body.len().min(2048)].windows(4).any(|w| w == b"<MPD") {
-            return Ok(CheckResult {
-                ok: true,
-                latency_ms: lat,
-                reason: "ok".to_string(),
-                method: "mpd".to_string(),
-                ..Default::default()
-            });
+        if head.starts_with(b"<MPD")
+            || r.ctype.contains("dash+xml")
+            || (head.starts_with(b"<?xml")
+                && r.body[..r.body.len().min(4096)]
+                    .windows(4)
+                    .any(|w| w.eq_ignore_ascii_case(b"<mpd")))
+        {
+            let text = String::from_utf8_lossy(&r.body);
+            return Ok(check_mpd_manifest(&text, lat));
         }
 
         let head_lc = String::from_utf8_lossy(&head[..head.len().min(32)]).to_ascii_lowercase();

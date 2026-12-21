@@ -703,7 +703,7 @@ pub async fn run_telegram_grab(env: &EnvConfig) {
     let post_re = Regex::new(r#"data-post="[^/]+/(\d+)""#).unwrap();
     let link_re = Regex::new(r#"href="(https?://[^"]+)""#).unwrap();
     let hint_re = Regex::new(
-        r"(?i)(\.m3u8?($|\?))|raw\.githubusercontent\.com|gist\.githubusercontent\.com|pastebin\.com/raw|github\.com/[^/]+/[^/]+/(blob|raw)/|/playlist|get\.php\?.*type=m3u",
+        r"(?i)(\.m3u8?($|\?))|raw\.githubusercontent\.com|gist\.githubusercontent\.com|pastebin\.com/raw|github\.com/[^/]+/[^/]+/(blob|raw)/|(?:new\.)?m3u\.su/[A-Za-z0-9_-]+|(?:git|gist)\.axenov\.dev/[^/]+/[^/]+/(?:raw|src)/|dl\.dropbox(?:usercontent)?\.com/.+\.m3u8?|/playlist|get\.php\?.*type=m3u",
     )
     .unwrap();
     let skip_re = Regex::new(

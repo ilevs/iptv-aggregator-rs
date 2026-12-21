@@ -11,7 +11,7 @@ Self-hosted IPTV-агрегатор в **одном Rust-бинаре (`~7.5 М�
 В публичных M3U-плейлистах до 60% ссылок либо мертвы, либо отдают HTTP 200 и валидные `.ts`-сегменты, внутри которых вместо эфира крутится видео-заглушка (*«Канал недоступен в этом плеере»*, *«Телеканал недоступен в вашем регионе»*, *«Wink ещё не показывает видео на этой территории»*, цветные полосы ГЦП, чёрный экран или конечный VOD-ролик `#EXT-X-ENDLIST`).
 
 `iptv-rs` решает эту проблему автоматически:
-1. **Собирает 15+ независимых источников** (GitHub raw, версионированные файлы через GitHub Contents API `highest_version`, Gist, `iptv-org` JSON API, health-verified агрегаторы, публичные веб-превью Telegram `t.me/s/<канал>` и опциональные Xtream Codes панели).
+1. **Собирает 25+ независимых источников** (GitHub raw, версионированные файлы через GitHub Contents API `highest_version`, Gist, `iptv-org` JSON API, health-verified агрегаторы `autom3u` и `m3u.su` (`axenov.dev`), `loganettv`, зеркало Wink `ferdinand-II/playlist` (HLS + открытый MPEG-DASH `.mpd` с отсевом Widevine/CENC DRM без ключей), публичные веб-превью Telegram `t.me/s/<канал>` и опциональные Xtream Codes панели).
 2. **Спасает заблокированные CDN-потоки:** если сервер на стандартный `User-Agent` отдаёт HTTP `403` или редирект на ролик-заглушку (`stub:`), чекер автоматически перебирает профили `Chrome`, `Chrome + Referer`, `WINK`, `SmartTV`, `okhttp` и запоминает рабочие заголовки за конкретным бэкендом.
 3. **Декодирует реальные кадры и читает текст на экране (`CV + OCR`):** отбраковывает битые потоки, `audio_only`, чёрные/однотонные экраны, настроечные таблицы SMPTE/EBU, зависшие энкодеры (`64-bit dHash`) и текстовые заглушки на русском и английском языках.
 4. **Склеивает 5–15 живых дублей в один канал** и ранжирует их по реальному разрешению, FPS и наличию звука (`1080p50` → `1080p25` → `720p` → `SD`).
@@ -179,7 +179,7 @@ curl -X POST http://127.0.0.1:9191/api/channels/match-tv/switch
 | [`rust/src/models.rs`](rust/src/models.rs) | Конфигурация, структуры состояния, атомарная запись JSON и `malloc_trim` |
 | [`rust/src/m3u.rs`](rust/src/m3u.rs) | Парсер и генератор M3U (`#EXTVLCOPT`, `#EXTHTTP`, `url\|...`, `catchup-*`), транслитерация и чистка гомоглифов |
 | [`rust/src/sources.rs`](rust/src/sources.rs) | Загрузка источников (HTTP, GitHub API `highest_version`, Gist, `iptv-org`, `glob`, `t.me/s`) |
-| [`rust/src/hls_checker.rs`](rust/src/hls_checker.rs) | Асинхронный HLS-чекер с per-host circuit-breaker, проверкой AES-128 и спасением `User-Agent`/`Referer` |
+| [`rust/src/hls_checker.rs`](rust/src/hls_checker.rs) | Асинхронный HLS/MPEG-DASH чекер с per-host circuit-breaker, проверкой AES-128, отсевом DRM/CENC `.mpd` и спасением `User-Agent`/`Referer` |
 | [`rust/src/validator.rs`](rust/src/validator.rs) | Декодирование PPM через FFmpeg, нативные CV-детекторы и пул движков `libtesseract.so.5` C-FFI (`PSM 11`, `8x8 CLAHE + Otsu`) |
 | [`rust/src/categories.rs`](rust/src/categories.rs) | NSFW-фильтр, классификатор каналов по 14 категориям (с выделенными диапазонами номеров) и жанровый теггер передач |
 | [`rust/src/cluster.rs`](rust/src/cluster.rs) | DSU-кластеризация живых потоков, кросс-канальный `dHash`-детектор промо-заглушек, ранжирование качества и `extractor` |

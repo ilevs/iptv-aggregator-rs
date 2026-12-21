@@ -24,7 +24,7 @@ cv_check:               # этап 2–4: FFmpeg (NVDEC/CPU) + нативный 
 exclude:
   groups: '(?i)(xxx|ххх|18\+|adult|взросл|эрот|erot|porn|порн|^vod\b|vod |радио|radio)'
   names: '(?i)(поддержи|последнее обновление|донат|support the|telegram|brazzers|babes\s*tv|dorcel|digital\s*desire|reality\s*kings|passion\s*xxx|eropuls|extasy\s*tv|erox|porn\s*classic|rouge\s*tv|miami\s*tv|русская\s*ночь|шалун)'
-  urls: '(?i)(^https?://(127\.|localhost|0\.0\.0\.0|192\.168\.|10\.)|/ace/getstream|acestream:|^udp:|^rtp:)'
+  urls: '(?i)(^https?://(127\.|localhost|0\.0\.0\.0|192\.168\.|10\.|t\.me/)|/ace/getstream|acestream:|^udp:|^rtp:|\.mp4($|\?))'
 
 sources:
   # ---- A. GitHub raw, пересобираются авторами ----
@@ -95,11 +95,63 @@ sources:
     url: https://iptv-org.github.io/iptv/countries/ru.m3u
     priority: 3
 
-  # ---- C. Health-verified агрегатор ----
+  # ---- C. Health-verified агрегаторы (autom3u + m3u.su / axenov.dev) ----
   - name: autom3u
     type: url
     url: https://a.autom3u.com/playlist/country/ru.m3u?download=1
     priority: 1
+
+  - name: m3u_tru               # Telekarta: ~244 канала РФ + EPG + архив/catchup
+    type: url
+    url: https://m3u.su/tru
+    priority: 1
+
+  - name: m3u_tvoe              # ТВОЁ ТВ HD
+    type: url
+    url: https://m3u.su/tvoe
+    priority: 2
+
+  - name: m3u_rusm              # СМОТРИМ (~265 каналов)
+    type: url
+    url: https://m3u.su/rusm
+    priority: 2
+
+  - name: m3u_dz                # dmi3y-tv ZABAVA (350+ каналов)
+    type: url
+    url: https://m3u.su/dz
+    priority: 2
+
+  - name: m3u_d5                # dmi3y-tv гибрид Playlist-05 (500+ каналов)
+    type: url
+    url: https://m3u.su/d5
+    priority: 2
+
+  - name: m3u_d1                # dmi3y-tv Playlist-01
+    type: url
+    url: https://m3u.su/d1
+    priority: 3
+
+  - name: m3u_kk2               # Karnei4 Zabava-FREE (~400 каналов)
+    type: url
+    url: https://m3u.su/kk2
+    priority: 2
+
+  - name: loganettv_mega        # Loganet основной пул (~495 каналов: спорт, кино, детские, досуг, новости)
+    type: url
+    url: https://raw.githubusercontent.com/loganettv/playlists/main/mega.m3u
+    priority: 2
+
+  - name: m3u_lgx               # Loganet strawberry (фильтруется встроенным NSFW-фильтром)
+    type: url
+    url: https://m3u.su/lgx
+    priority: 4
+
+  # ---- D. Зеркало Wink (ferdinand-II/playlist, CDN ngenix + catchup + MPEG-DASH/HLS) ----
+  - name: ferdinand_wink
+    type: github
+    repo: ferdinand-II/playlist
+    patterns: ['^wink-tv\.m3u8?$']
+    priority: 2
 
   # ---- E. Резерв / низкий приоритет ----
   - name: spheres0
