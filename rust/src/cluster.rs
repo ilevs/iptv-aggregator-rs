@@ -484,14 +484,25 @@ pub fn build_channels(
             }
         }
 
-        // 4. Сортировка бэкендов по стабильности и реальному качеству (1080p50 + звук выше SD)
+        // 4. Сортировка бэкендов по стабильности и реальному качеству:
+        //    прямые безлимитные CDN HD (>=720p) ставятся выше бесплатных 1-поточных Xtream-аккаунтов (iptvregion),
+        //    чтобы в прайм-тайм и в статическом playlist.m3u первый поток не упирался в занятый слот 1/1.
         let mut sorted_alive = es;
         sorted_alive.sort_by_key(|e| {
             let v = &verdicts[&e.url];
             let q_rank = v.cv.as_ref().map(|c| c.quality_rank()).unwrap_or(8);
+            let is_free_xtream = e.source == "iptvregion"
+                && crate::hls_checker::xtream_account_key(&e.url).is_some();
+            let hd_tier = if q_rank <= 3 {
+                // Оба >= 720p: прямой CDN выше 1-слотового публичного Xtream
+                if is_free_xtream { 1 } else { 0 }
+            } else {
+                2
+            };
             (
                 if v.flaky { 2 } else { 0 },
                 if e.priority == 0 { 0 } else { 1 },
+                hd_tier,
                 q_rank,
                 e.priority,
                 if v.method == "head" { 1 } else { 0 },
@@ -728,6 +739,7 @@ fn reject_cross_channel_duplicate_slates(
         host: String,
         brand: String,
         dhash: u64,
+        motion_mad: f32,
         top2_bg: f32,
     }
 
@@ -742,7 +754,7 @@ fn reject_cross_channel_duplicate_slates(
         let Some(ref cv) = v.cv else {
             continue;
         };
-        if !cv.ok || cv.motion_mad >= 6.5 || cv.dhash.is_empty() {
+        if !cv.ok || cv.dhash.is_empty() {
             continue;
         }
         let Ok(dh) = u64::from_str_radix(&cv.dhash, 16) else {
@@ -771,6 +783,7 @@ fn reject_cross_channel_duplicate_slates(
             host,
             brand,
             dhash: dh,
+            motion_mad: cv.motion_mad,
             top2_bg: cv.top2_bg,
         });
     }
@@ -826,10 +839,18 @@ fn reject_cross_channel_duplicate_slates(
                     .insert(cands[i].brand.as_str());
             }
         }
-        let same_host_multi = by_host.values().any(|bs| bs.len() >= 2)
-            && idxs.iter().any(|&i| cands[i].top2_bg > 0.58);
+        let low_motion = idxs.iter().all(|&i| cands[i].motion_mad < 6.5);
+        let same_host_low_motion = low_motion
+            && by_host.values().any(|bs| bs.len() >= 2)
+            && idxs.iter().any(|&i| cands[i].top2_bg > 0.55);
+        // Для анимированных заглушек (motion >= 6.5, напр. космос «Сити Эдем») требуем >= 4 разных брендов на одном хосте,
+        // чтобы не задеть синдицированные новости на 2–3 региональных каналах
+        let same_host_animated_loop = by_host.values().any(|bs| bs.len() >= 4);
 
-        if global_brands.len() < 3 && !same_host_multi {
+        if !(low_motion && global_brands.len() >= 3)
+            && !same_host_low_motion
+            && !same_host_animated_loop
+        {
             continue;
         }
 

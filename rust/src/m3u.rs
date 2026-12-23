@@ -39,7 +39,7 @@ fn quality_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?i)\b(?:hd|fhd|uhd|sd|hq|lq|4k|8k|hevc|h\.?26[45]|avc|\d{2,3}\s?fps|\d{3,4}[pi]|full\s?hd|ultra\s?hd|orig|original|backup|reserve|резерв|оригинал|geo-?blocked|not\s?24/7)\b",
+            r"(?i)\b(?:(?:f?hd|uhd|sd)\d{3,4}|hd|fhd|uhd|sd|hq|lq|4k|8k|hevc|h\.?26[45]|avc|\d{2,3}\s?fps|\d{3,4}[pi]|full\s?hd|ultra\s?hd|orig|original|backup|reserve|резерв|оригинал|geo-?blocked|not\s?24/7|v[1-9])\b",
         )
         .unwrap()
     })
@@ -59,7 +59,7 @@ fn country_prefix_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?i)^\s*(?:vip\s+)?(?:[|┃\[(•●★\s]*)?(?:ru|rus|russia|russian|рф|рус|россия|cis|снг|eu\s*\|\s*ru(?:ssian?)?|euro\s*\|\s*ru(?:ssian?)?)\s*(?:[|┃\]):\-–—•●★]+\s*)+(?:vip\s*[:\-–—|]*\s*)?",
+            r"(?i)^\s*(?:vip\s+)?(?:[|┃\[(]\s*)?(?:ru|rus|by|kz|cis|eu\s*\|\s*ru(?:ssian?)?|euro\s*\|\s*ru(?:ssian?)?)\b\s*(?:[|┃\]):]+|\s+[-–—]+\s+)\s*(?:vip\s*[:|]\s*)?",
         )
         .unwrap()
     })
@@ -504,9 +504,38 @@ fn is_generic_key(s: &str) -> bool {
 
 /// Нормализованный ключ канала: транслит кириллицы, сохранение других алфавитов и таймшифтов (`+4`).
 pub fn name_key(name: &str) -> String {
-    let fixed = fix_homoglyphs(name).to_lowercase().replace('ё', "е");
+    let mut fixed = fix_homoglyphs(name).to_lowercase().replace('ё', "е");
+    // Склеиваем региональные дубли вида «Камчатка 1 | Камчатский край» <-> «Камчатка 1»,
+    // если слева от «|» стоит собственное имя канала (не общее слово вроде «город» или «первый»)
+    if let Some((left, _right)) = fixed.split_once('|') {
+        let lt = left.trim();
+        if lt.chars().count() >= 3
+            && !matches!(
+                lt,
+                "ru" | "rus"
+                    | "eu"
+                    | "euro"
+                    | "vip"
+                    | "город"
+                    | "город 24"
+                    | "первый"
+                    | "первый городской"
+                    | "новое"
+                    | "продвижение"
+                    | "россия"
+                    | "гтрк"
+            )
+        {
+            fixed = lt.to_string();
+        }
+    }
     let s = strip_emojis(&fixed);
     let s = country_prefix_re().replace(&s, " ");
+    let s = s
+        .trim_start()
+        .strip_prefix("смотрим 100%")
+        .map(|rest| format!("100%{rest}"))
+        .unwrap_or_else(|| s.into_owned());
     let s = timeshift_paren_re().replace_all(&s, " $1 ");
     let s = brackets_re().replace_all(&s, " ");
     let s = quality_re().replace_all(&s, " ");

@@ -197,7 +197,12 @@ fn hard_slate_patterns() -> &'static Vec<Regex> {
             r"(?i)\bcinerama\.uz(?:/tv)?\b",
             r"(?i)\bmcr\s+shabolovka\b",
             r"(?i)(?:подписк\w+|плейлист\w*|токен\w*|ссылк\w*|тариф\w*)\s+(?:ваш\w+\s+)?(?:истек|устарел|заблокирован|закончил|неактив)",
-            r"(?i)(?:оплатите|продлите|оформите|активируйте)\s+(?:подписк|доступ|тариф)",
+            r"(?i)(?:оплатите|продлите|оформите|активируйте)\s+(?:подписк|доступ|тариф|просмотр)",
+            r"(?i)(?:необходимо|нужно)\s+оплатить\s+(?:просмотр|подписк|доступ|тариф)",
+            r"(?i)(?:\b\d+\s*час\w*\s+на\s+оплат|цена\s+подписки\s+изменит|подключал\s+просмотр)",
+            r"(?i)(?:переезжаем\s+на\s+новый\s+сервер|скоро\s+вернемся|cityeden\.info|сити\s*эдем\s*групп)",
+            r"(?i)(?:лайм\s*hd\s*t[vy]|limehd\.tv|необходимо\s+обновить\s+приложени|need\s+to\s+update\s+the\s+application)",
+            r"(?i)(?:инструкци[яи]\s+по\s+установк|скачать\s+на\s+android|установите\s+его\s+из\s+google\s+play)",
             r"(?i)(?:обновите|скачайте\s+новый)\s+плейлист",
             r"(?i)(?:технически[ех]|профилактически[ех])\s+работ",
             r"(?i)\bнет\s+сигнала\b",
@@ -831,6 +836,7 @@ fn hist_percentile(hist: &[u32; 256], total: usize, pct: f64) -> f64 {
 
 fn detect_blank_or_solid(frames: &[RgbFrame]) -> Option<(&'static str, &'static str)> {
     let mut all_black = true;
+    let mut all_near_black_logo = true;
     let mut all_solid = true;
 
     for f in frames {
@@ -839,8 +845,12 @@ fn detect_blank_or_solid(frames: &[RgbFrame]) -> Option<(&'static str, &'static 
         let mut hist = [0u32; 256];
         let mut sum = 0.0f64;
         let mut sum2 = 0.0f64;
+        let mut dark_px = 0usize;
         for &v in &g.data {
             hist[v as usize] += 1;
+            if v < 20 {
+                dark_px += 1;
+            }
             let vf = v as f64;
             sum += vf;
             sum2 += vf * vf;
@@ -848,15 +858,20 @@ fn detect_blank_or_solid(frames: &[RgbFrame]) -> Option<(&'static str, &'static 
         let mean = sum / (n as f64);
         let std = ((sum2 / (n as f64)) - mean * mean).max(0.0).sqrt();
         let dyn_range = hist_percentile(&hist, n, 98.0) - hist_percentile(&hist, n, 2.0);
+        let dark_frac = (dark_px as f64) / (n as f64);
 
         if !(mean < 11.0 && std < 5.0 && dyn_range < 24.0) {
             all_black = false;
+        }
+        // Чёрный экран (97%+ пикселей темнее 20), на котором висит только мелкий логотип канала или NO SIGNAL
+        if !(dark_frac >= 0.97 && mean < 10.5 && std < 25.0) {
+            all_near_black_logo = false;
         }
         if !(std < 3.5 && dyn_range < 14.0) {
             all_solid = false;
         }
     }
-    if all_black {
+    if all_black || all_near_black_logo {
         Some(("black_screen", "чёрный экран"))
     } else if all_solid {
         Some(("solid_color", "однотонный пустой экран"))
@@ -906,21 +921,23 @@ fn color_complexity(frame: &RgbFrame) -> (f32, f32) {
 }
 
 fn detect_color_bars(frame: &RgbFrame, motion_mad: f32) -> bool {
-    if motion_mad > 2.2 || frame.height < 120 || frame.width < 160 {
+    if motion_mad > 2.5 || frame.height < 120 || frame.width < 160 {
         return false;
     }
+    // Берём среднюю горизонтальную полосу y=0.28..0.53: она гарантированно НИЖЕ угловых логотипов
+    // телеканалов (0.04..0.26) и ВЫШЕ нижних секций split-таблиц SMPTE (0.55..1.00).
     let band = frame
         .crop_rect(
-            (frame.height as f32 * 0.15) as usize,
-            (frame.height as f32 * 0.58) as usize,
-            (frame.width as f32 * 0.03) as usize,
-            (frame.width as f32 * 0.97) as usize,
+            (frame.height as f32 * 0.28) as usize,
+            (frame.height as f32 * 0.53) as usize,
+            (frame.width as f32 * 0.02) as usize,
+            (frame.width as f32 * 0.98) as usize,
         )
         .blur3x3();
 
     let bw = band.width;
     let bh = band.height;
-    if bw < 32 || bh < 16 {
+    if bw < 32 || bh < 14 {
         return false;
     }
 
@@ -940,88 +957,63 @@ fn detect_color_bars(frame: &RgbFrame, motion_mad: f32) -> bool {
         return false;
     }
 
-    // Горизонтальный градиент по столбцам: медиана низкая, 99-й перцентиль высокий (границы полос)
-    let mut col_grad = Vec::with_capacity(bw - 1);
-    for x in 0..(bw - 1) {
-        let mut s = 0.0f64;
+    // 2. Усредняем каждый столбец по высоте полосы и выделяем горизонтальные плато постоянного цвета
+    //    (работает одинаково для 7 полос SMPTE, 8 полос EBU и 4:3 ГЦП с чёрными полями по бокам)
+    let mut cols: Vec<[f64; 3]> = Vec::with_capacity(bw);
+    for x in 0..bw {
+        let mut s = [0.0f64; 3];
         for y in 0..bh {
-            let i0 = (y * bw + x) * 3;
-            let i1 = (y * bw + x + 1) * 3;
-            for c in 0..3 {
-                s += (band.data[i1 + c] as f64 - band.data[i0 + c] as f64).abs();
-            }
+            let idx = (y * bw + x) * 3;
+            s[0] += band.data[idx] as f64;
+            s[1] += band.data[idx + 1] as f64;
+            s[2] += band.data[idx + 2] as f64;
         }
-        col_grad.push(s / ((bh * 3) as f64));
-    }
-    col_grad.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let median = col_grad[col_grad.len() / 2];
-    let p99 = col_grad[((col_grad.len() - 1) * 99) / 100];
-    if median > 2.2 || p99 < 22.0 {
-        return false;
+        let bhf = bh as f64;
+        cols.push([s[0] / bhf, s[1] / bhf, s[2] / bhf]);
     }
 
-    // 2. Сетка 7 (SMPTE) или 8 (EBU) вертикальных полос
-    for n_bars in [7usize, 8usize] {
-        let step = (bw as f64) / (n_bars as f64);
-        let mut uniform_ok = 0usize;
-        let mut means: Vec<[f64; 3]> = Vec::with_capacity(n_bars);
+    let min_run = (bw / 18).max(4); // >= ~5.5% ширины кадра на одну полосу
+    let mut plateaus: Vec<([f64; 3], usize)> = Vec::new();
+    let mut x = 0usize;
+    while x < bw {
+        let anchor = cols[x];
+        let mut end = x + 1;
+        let mut acc = anchor;
+        while end < bw {
+            let c = cols[end];
+            let d = (c[0] - anchor[0]).abs() + (c[1] - anchor[1]).abs() + (c[2] - anchor[2]).abs();
+            if d > 26.0 {
+                break;
+            }
+            acc[0] += c[0];
+            acc[1] += c[1];
+            acc[2] += c[2];
+            end += 1;
+        }
+        let run_len = end - x;
+        if run_len >= min_run {
+            let rf = run_len as f64;
+            plateaus.push(([acc[0] / rf, acc[1] / rf, acc[2] / rf], run_len));
+        }
+        x = end;
+    }
+
+    let covered_w: usize = plateaus.iter().map(|(_, len)| *len).sum();
+    if plateaus.len() >= 6 && (covered_w as f64) >= (bw as f64) * 0.72 {
+        let mut distinct: Vec<[f64; 3]> = Vec::new();
         let mut sat_high = 0usize;
-
-        for i in 0..n_bars {
-            let x0 = ((i as f64) * step + step * 0.18) as usize;
-            let x1 = (((i + 1) as f64) * step - step * 0.18) as usize;
-            if x1 <= x0 || x1 > bw {
-                continue;
-            }
-            let cnt = ((x1 - x0) * bh) as f64;
-            let mut sum = [0.0f64; 3];
-            let mut sum2 = [0.0f64; 3];
-            let mut sat_sum = 0.0f64;
-
-            for y in 0..bh {
-                for x in x0..x1 {
-                    let idx = (y * bw + x) * 3;
-                    let r = band.data[idx];
-                    let g = band.data[idx + 1];
-                    let b = band.data[idx + 2];
-                    for (c, &v) in [r, g, b].iter().enumerate() {
-                        let vf = v as f64;
-                        sum[c] += vf;
-                        sum2[c] += vf * vf;
-                    }
-                    let mx = r.max(g).max(b) as f64;
-                    let mn = r.min(g).min(b) as f64;
-                    let sat = if mx > 0.0 { 255.0 * (mx - mn) / mx } else { 0.0 };
-                    sat_sum += sat;
-                }
-            }
-
-            let mean = [sum[0] / cnt, sum[1] / cnt, sum[2] / cnt];
-            let std_mean = (0..3)
-                .map(|c| ((sum2[c] / cnt) - mean[c] * mean[c]).max(0.0).sqrt())
-                .sum::<f64>()
-                / 3.0;
-            if std_mean < 10.5 {
-                uniform_ok += 1;
-            }
-            if (sat_sum / cnt) > 95.0 {
+        for (m, _) in &plateaus {
+            let mx = m[0].max(m[1]).max(m[2]);
+            let mn = m[0].min(m[1]).min(m[2]);
+            let sat = if mx > 12.0 { 255.0 * (mx - mn) / mx } else { 0.0 };
+            if sat > 90.0 {
                 sat_high += 1;
             }
-            means.push(mean);
-        }
-
-        if uniform_ok < n_bars - 1 {
-            continue;
-        }
-
-        let mut distinct: Vec<[f64; 3]> = Vec::new();
-        for m in means {
             let far = distinct.iter().all(|d| {
-                let dist2 = (m[0] - d[0]).powi(2) + (m[1] - d[1]).powi(2) + (m[2] - d[2]).powi(2);
-                dist2.sqrt() > 42.0
+                ((m[0] - d[0]).powi(2) + (m[1] - d[1]).powi(2) + (m[2] - d[2]).powi(2)).sqrt() > 40.0
             });
             if far {
-                distinct.push(m);
+                distinct.push(*m);
             }
         }
         if distinct.len() >= 5 && sat_high >= 4 {
@@ -1252,6 +1244,24 @@ pub async fn validate_stream(
             };
         }
 
+        // 0. Поток без звуковой дорожки (немой эфир / битый мультиплекс)
+        if !has_audio {
+            return CVResult {
+                ok: false,
+                kind: "no_audio".to_string(),
+                reason: "нет звуковой дорожки".to_string(),
+                width: w,
+                height: h,
+                fps,
+                codec,
+                has_audio: false,
+                frames_decoded,
+                checked_at,
+                elapsed_ms: t0.elapsed().as_millis() as u64,
+                ..Default::default()
+            };
+        }
+
         // 1. Чёрный или однотонный пустой экран
         if let Some((kind, reason)) = detect_blank_or_solid(&frames) {
             return CVResult {
@@ -1326,14 +1336,15 @@ pub async fn validate_stream(
         }
 
         // 4. Умный гейтинг OCR + двухпроходный Tesseract FFI по самому резкому кадру
+        //    (порог движения расширен до 18.0, чтобы ловить анимированные заглушки с часами/космосом/инструкциями)
         let is_static_or_flat =
             (frames.len() >= 2 && motion_mad < 1.2) || top2_bg > 0.72 || entropy < 1.9;
         let need_ocr = always_ocr
             || is_static_or_flat
             || frames.len() < 2
-            || motion_mad < 4.8
-            || top2_bg > 0.58
-            || entropy < 2.9;
+            || motion_mad < 18.0
+            || top2_bg > 0.48
+            || entropy < 3.4;
 
         let mut ocr_text = String::new();
         if need_ocr {
@@ -1371,8 +1382,12 @@ pub async fn validate_stream(
             }
         }
 
-        // 5. Статичная заставка-заглушка без движения (с допуском на шум квантования H.264 240p)
-        if frames.len() >= 2 && motion_mad < 0.65 && dhash_dist <= 1 && top2_bg > 0.88 && entropy < 1.35 {
+        // 5. Статичная заставка-заглушка без движения (включая зависшие 1-кадровые потоки с однотонным фоном)
+        if ((frames.len() >= 2 && motion_mad < 0.65 && dhash_dist <= 1)
+            || (frames.len() == 1 && top2_bg > 0.94))
+            && top2_bg > 0.88
+            && entropy < 1.35
+        {
             return CVResult {
                 ok: false,
                 kind: "static_slate".to_string(),

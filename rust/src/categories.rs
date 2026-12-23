@@ -119,7 +119,7 @@ cached_re!(
 );
 cached_re!(
     hobby_re,
-    r"(?i)(кухня|кулинар\w*|cook|вкус\b|шеф\b|еда\b|food|усадьб|загородн\w*|бобер|дом\s*и\s*стиль|охот[аник]\w*|рыбалк\w*|рыболов\w*|hunt|fish|авто\s*24|авто24|\bдрайв\b|\bdrive\b|оружие|fashion|мода|luxury|живи|здоровь\w*|зоопарк|пёс\s*и\s*ко|питомц|travel|путешеств\w*|приключен\w*|adventure|открытый\s*мир|полет|авиа|яхт|relax|релакс|quadro|the\s*explorers|^home$|^world$|теледом)"
+    r"(?i)(кухня|кулинар\w*|cook|вкус\b|шеф\b|еда\b|food|усадьб|usadba|загородн\w*|бобер|дом\s*и\s*стиль|охот[аник]\w*|рыбалк\w*|рыболов\w*|hunt|fish|авто\s*24|авто24|\bдрайв\b|\bdrive\b|оружие|fashion|мода|luxury|живи|здоровь\w*|зоопарк|zoopark|пёс\s*и\s*ко|питомц|travel|путешеств\w*|приключен\w*|adventure|открытый\s*мир|полет|авиа|яхт|relax|релакс|quadro|the\s*explorers|^home$|^world$|теледом)"
 );
 cached_re!(
     doc_re,
