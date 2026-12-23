@@ -1557,6 +1557,15 @@ pub async fn validate_pool(
     let cache_arc = Arc::new(cache);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
 
+    let mut acct_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>> = HashMap::new();
+    for (url, _, _) in &todo {
+        if let Some(ak) = crate::hls_checker::xtream_account_key(url) {
+            acct_locks
+                .entry(ak)
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())));
+        }
+    }
+
     for (url, headers, ck) in todo {
         let sem_c = sem.clone();
         let pool_c = ocr_pool.clone();
@@ -1565,8 +1574,14 @@ pub async fn validate_pool(
         let done_c = done_cnt.clone();
         let ok_c = ok_cnt.clone();
         let tx_c = tx.clone();
+        let acct_mtx = crate::hls_checker::xtream_account_key(&url)
+            .and_then(|ak| acct_locks.get(&ak).cloned());
 
         tokio::spawn(async move {
+            let _acct_guard = match acct_mtx {
+                Some(ref m) => Some(m.lock().await),
+                None => None,
+            };
             let _permit = sem_c.acquire().await;
             let prev = cache_c.get(&ck).or_else(|| cache_c.get(&url));
             let res = validate_stream(
@@ -1580,6 +1595,8 @@ pub async fn validate_pool(
                 pool_c,
             )
             .await;
+            drop(_permit);
+            drop(_acct_guard);
             if res.ok {
                 ok_c.fetch_add(1, Ordering::Relaxed);
             }

@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use regex::Regex;
@@ -12,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tracing::{info, warn};
 
-use crate::m3u::{format_entry, has_cyrillic, parse_m3u};
+use crate::m3u::{clean_display_name, format_entry, has_cyrillic, name_key, parse_m3u};
 use crate::models::{
     atomic_write, now_f64, read_json_or, short_hash, write_json, Entry, EnvConfig, IptvOrgChannel,
     SourceSpec, SourcesConfig, BROWSER_UA,
@@ -566,6 +567,39 @@ pub async fn fetch_all_sources(
                     }
                 }
             }
+            "iptvregion" => {
+                let dest = env.sources_dir.join(format!("{}.m3u", spec.name));
+                match load_iptvregion_entries(client, &spec, &dest).await {
+                    Ok((es, panels_ok, cached)) => {
+                        let filtered = filter_source(es, &spec);
+                        st["ok"] = json!(true);
+                        st["entries"] = json!(filtered.len());
+                        st["panels"] = json!(panels_ok);
+                        st["cached"] = json!(cached);
+                        entries.extend(filtered);
+                    }
+                    Err(e) => {
+                        if dest.exists() {
+                            if let Ok(bytes) = fs::read(&dest) {
+                                let text = String::from_utf8_lossy(&bytes);
+                                let (_, es) = parse_m3u(&text, &spec.name, spec.priority);
+                                let filtered = filter_source(es, &spec);
+                                warn!("источник {}: {} — беру кэшированную копию ({} строк)", spec.name, e, filtered.len());
+                                st["ok"] = json!(true);
+                                st["stale"] = json!(true);
+                                st["error"] = json!(e);
+                                st["entries"] = json!(filtered.len());
+                                entries.extend(filtered);
+                            }
+                        } else {
+                            warn!("источник {}: {}", spec.name, e);
+                            st["ok"] = json!(false);
+                            st["error"] = json!(e);
+                            st["entries"] = json!(0);
+                        }
+                    }
+                }
+            }
             "glob" => {
                 let mut files = Vec::new();
                 if let Ok(paths) = glob::glob(&spec.glob) {
@@ -664,6 +698,554 @@ pub async fn fetch_all_sources(
     }
 
     (entries, status)
+}
+
+// ---------------------------------------------------------------------------
+// Сборщик бесплатных Xtream-панелей с iptvregion.eu.org (Blogger JSON API -> player_api.php -> canary)
+// ---------------------------------------------------------------------------
+
+fn pct_encode_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn normalize_panel_base(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let with_scheme = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    };
+    let parsed = url::Url::parse(&with_scheme).ok()?;
+    let host = parsed.host_str()?;
+    let scheme = parsed.scheme();
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    let port = parsed.port().unwrap_or(default_port);
+    if port == default_port {
+        Some(format!("{scheme}://{host}"))
+    } else {
+        Some(format!("{scheme}://{host}:{port}"))
+    }
+}
+
+fn json_items_vec(v: Value) -> Vec<Value> {
+    match v {
+        Value::Array(arr) => arr,
+        Value::Object(map) => map.into_values().collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn xtream_quality_tier(raw_name: &str) -> u8 {
+    let low = raw_name.to_ascii_lowercase();
+    if low.contains("fhd")
+        || low.contains("1080")
+        || low.contains("4k")
+        || low.contains("uhd")
+        || low.contains("50fps")
+    {
+        3
+    } else if low.contains("hd") || low.contains("720") {
+        2
+    } else {
+        1
+    }
+}
+
+fn is_xtream_divider_row(raw_name: &str) -> bool {
+    let t = raw_name.trim();
+    t.is_empty()
+        || t.starts_with("###")
+        || t.starts_with("***")
+        || t.starts_with("===")
+        || t.starts_with("---")
+        || t.contains("•●|")
+        || t.contains("★")
+}
+
+struct PlayableXtreamPanel {
+    base: String,
+    host: String,
+    user: String,
+    pass: String,
+    ext: &'static str,
+    idle_slots: u32,
+    ru_cats: Vec<(String, String)>,
+    first_cat_len: usize,
+}
+
+async fn probe_xtream_canary(
+    client: &Client,
+    url: &str,
+) -> bool {
+    let Ok(Ok(mut resp)) = tokio::time::timeout(
+        Duration::from_secs(4),
+        client.get(url).send(),
+    )
+    .await
+    else {
+        return false;
+    };
+    if !resp.status().is_success() {
+        return false;
+    }
+    let mut buf = Vec::with_capacity(768);
+    while buf.len() < 512 {
+        match tokio::time::timeout(Duration::from_secs(3), resp.chunk()).await {
+            Ok(Ok(Some(c))) => {
+                let take = (768 - buf.len()).min(c.len());
+                buf.extend_from_slice(&c[..take]);
+                if buf.len() >= 380 {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    if buf.windows(7).any(|w| w == b"#EXTM3U") {
+        return true;
+    }
+    if buf.len() >= 376 {
+        let lim = (buf.len() - 188).min(188);
+        if (0..lim).any(|i| buf[i] == 0x47 && buf[i + 188] == 0x47) {
+            return true;
+        }
+    }
+    false
+}
+
+async fn load_iptvregion_entries(
+    feed_client: &Client,
+    spec: &SourceSpec,
+    dest: &Path,
+) -> Result<(Vec<Entry>, usize, bool), String> {
+    // Кэшируем собранный пул панелей на 3 часа (новые посты на iptvregion выходят раз в 2–4 дня,
+    // а сами потоки проверяются HLS-чекером каждый час).
+    if let Ok(meta) = fs::metadata(dest) {
+        if let Ok(mtime) = meta.modified() {
+            if let Ok(age) = SystemTime::now().duration_since(mtime) {
+                if age.as_secs_f64() < 3.0 * 3600.0 {
+                    if let Ok(bytes) = fs::read(dest) {
+                        let text = String::from_utf8_lossy(&bytes);
+                        let (_, es) = parse_m3u(&text, &spec.name, spec.priority);
+                        if es.len() >= 20 {
+                            return Ok((es, 0, true));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let site = if spec.url.is_empty() {
+        "https://www.iptvregion.eu.org"
+    } else {
+        spec.url.trim_end_matches('/')
+    };
+    let tags: Vec<&str> = if spec.branches.is_empty() {
+        vec!["XTREAM", "M3U", "OTT"]
+    } else {
+        spec.branches.iter().map(|s| s.as_str()).collect()
+    };
+
+    let get_php_re =
+        Regex::new(r#"(?i)(https?://[A-Za-z0-9._\-]+(?::\d+)?)/get\.php\?([^\s"'<>]+)"#).unwrap();
+    let tr_re = Regex::new(r"(?is)<tr[^>]*>(.*?)</tr>").unwrap();
+    let td_re = Regex::new(r"(?is)<td[^>]*>(.*?)</td>").unwrap();
+    let strip_tags_re = Regex::new(r"<[^>]+>").unwrap();
+
+    let mut accounts: Vec<(String, String, String)> = Vec::new();
+    let mut seen_acc: HashSet<(String, String, String)> = HashSet::new();
+
+    for tag in tags {
+        let feed_url = format!("{site}/feeds/posts/default/-/{tag}?alt=json&max-results=3");
+        let Ok(resp) = feed_client.get(&feed_url).send().await else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(val) = resp.json::<Value>().await else {
+            continue;
+        };
+        let Some(arr) = val
+            .get("feed")
+            .and_then(|f| f.get("entry"))
+            .and_then(|e| e.as_array())
+        else {
+            continue;
+        };
+
+        for item in arr {
+            let raw_html = item
+                .get("content")
+                .and_then(|c| c.get("$t"))
+                .and_then(|t| t.as_str())
+                .unwrap_or("");
+            let unesc = unescape_basic_html(raw_html);
+
+            for cap in get_php_re.captures_iter(&unesc) {
+                let Some(base) = normalize_panel_base(&cap[1]) else {
+                    continue;
+                };
+                let mut user = String::new();
+                let mut pass = String::new();
+                for kv in cap[2].split('&') {
+                    if let Some((k, v)) = kv.split_once('=') {
+                        if k.eq_ignore_ascii_case("username") {
+                            user = v.trim().to_string();
+                        } else if k.eq_ignore_ascii_case("password") {
+                            pass = v.trim().to_string();
+                        }
+                    }
+                }
+                if !user.is_empty() && !pass.is_empty() {
+                    let key = (base, user, pass);
+                    if seen_acc.insert(key.clone()) {
+                        accounts.push(key);
+                    }
+                }
+            }
+
+            for tr_cap in tr_re.captures_iter(&unesc) {
+                let mut cols = Vec::with_capacity(4);
+                for td_cap in td_re.captures_iter(&tr_cap[1]) {
+                    let txt = strip_tags_re.replace_all(&td_cap[1], "").trim().to_string();
+                    cols.push(txt);
+                }
+                if cols.len() >= 3 {
+                    let srv_low = cols[0].to_ascii_lowercase();
+                    if matches!(srv_low.as_str(), "server" | "host" | "url" | "")
+                        || cols[1].is_empty()
+                        || cols[2].is_empty()
+                    {
+                        continue;
+                    }
+                    if let Some(base) = normalize_panel_base(&cols[0]) {
+                        let key = (base, cols[1].clone(), cols[2].clone());
+                        if seen_acc.insert(key.clone()) {
+                            accounts.push(key);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if accounts.is_empty() {
+        return Err("iptvregion: не найдено ни одного Xtream-аккаунта в лентах".to_string());
+    }
+
+    let country_pat = if spec.countries.is_empty() {
+        "RU|RUS|RUSSIA|RUSSIAN|ROSSIYA|РОССИЯ|РУС|РФ|CIS|СНГ|BELARUS|БЕЛАРУСЬ|KAZAKH|KAZAKHSTAN|КАЗАХСТАН".to_string()
+    } else {
+        spec.countries.join("|")
+    };
+    let ru_cat_re = Arc::new(
+        Regex::new(&format!(
+            r"(?i)(?:^|[^A-Za-zА-Яа-яЁё])(?:{country_pat})(?:$|[^A-Za-zА-Яа-яЁё])"
+        ))
+        .unwrap(),
+    );
+    let nsfw_re = Arc::new(
+        Regex::new(r"(?i)(?:xxx|ххх|18\+|adult|porn|порн|erot|эрот|взросл)").unwrap(),
+    );
+
+    let xt_client = Client::builder()
+        .user_agent("okhttp/4.12.0")
+        .connect_timeout(Duration::from_secs(4))
+        .timeout(Duration::from_secs(6))
+        .danger_accept_invalid_certs(true)
+        .gzip(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    // Этап 1: параллельный отбор активных панелей с RU-категориями и реальной отдачей видеопотока (без гео-блока)
+    let sem = Arc::new(tokio::sync::Semaphore::new(20));
+    let mut handles = Vec::with_capacity(accounts.len());
+    for (base, user, pass) in accounts {
+        let sem_c = sem.clone();
+        let cli = xt_client.clone();
+        let ru_re = ru_cat_re.clone();
+        let nsfw_c = nsfw_re.clone();
+        handles.push(tokio::spawn(async move {
+            let _permit = sem_c.acquire().await;
+            let uq = pct_encode_component(&user);
+            let pq = pct_encode_component(&pass);
+            let api = format!("{base}/player_api.php?username={uq}&password={pq}");
+
+            let info: Value = cli.get(&api).send().await.ok()?.json().await.ok()?;
+            let ui = info.get("user_info")?;
+            let status_ok = ui.get("status").and_then(|v| v.as_str()) == Some("Active");
+            let auth_ok = ui
+                .get("auth")
+                .map(|v| v.as_i64() == Some(1) || v.as_str() == Some("1"))
+                .unwrap_or(false);
+            if !status_ok || !auth_ok {
+                return None;
+            }
+
+            let active_cons: u32 = ui
+                .get("active_cons")
+                .and_then(|v| v.as_str().and_then(|s| s.parse().ok()).or_else(|| v.as_u64().map(|n| n as u32)))
+                .unwrap_or(0);
+            let max_cons: u32 = ui
+                .get("max_connections")
+                .and_then(|v| v.as_str().and_then(|s| s.parse().ok()).or_else(|| v.as_u64().map(|n| n as u32)))
+                .unwrap_or(1);
+            let allow_m3u8 = ui
+                .get("allowed_output_formats")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().any(|x| x.as_str() == Some("m3u8")))
+                .unwrap_or(false);
+
+            let cats_val: Value = cli
+                .get(&format!("{api}&action=get_live_categories"))
+                .send()
+                .await
+                .ok()?
+                .json()
+                .await
+                .ok()?;
+            let mut ru_cats = Vec::new();
+            for c in json_items_vec(cats_val) {
+                let cid = c
+                    .get("category_id")
+                    .and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_i64().map(|n| n.to_string())))
+                    .unwrap_or_default();
+                let cname = c
+                    .get("category_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if !cid.is_empty() && ru_re.is_match(&cname) && !nsfw_c.is_match(&cname) {
+                    ru_cats.push((cid, cname));
+                }
+            }
+            if ru_cats.is_empty() {
+                return None;
+            }
+
+            let first_streams_val: Value = cli
+                .get(&format!(
+                    "{api}&action=get_live_streams&category_id={}",
+                    pct_encode_component(&ru_cats[0].0)
+                ))
+                .send()
+                .await
+                .ok()?
+                .json()
+                .await
+                .ok()?;
+            let first_streams = json_items_vec(first_streams_val);
+            if first_streams.is_empty() {
+                return None;
+            }
+
+            // Canary-проверка 1–2 потоков: отсекаем гео-привязанные аккаунты (401/403 на /live/...)
+            let exts: &[&'static str] = if allow_m3u8 { &["m3u8", "ts"] } else { &["ts"] };
+            let mut playable_ext: Option<&'static str> = None;
+            'outer: for s in first_streams.iter().take(2) {
+                let sid = s
+                    .get("stream_id")
+                    .and_then(|v| v.as_i64().map(|n| n.to_string()).or_else(|| v.as_str().map(|x| x.to_string())))
+                    .unwrap_or_default();
+                if sid.is_empty() {
+                    continue;
+                }
+                for &ext in exts {
+                    let surl = format!("{base}/live/{uq}/{pq}/{sid}.{ext}");
+                    if probe_xtream_canary(&cli, &surl).await {
+                        playable_ext = Some(ext);
+                        break 'outer;
+                    }
+                }
+            }
+            let ext = playable_ext?;
+            let host = url::Url::parse(&base)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                .unwrap_or_else(|| base.clone());
+
+            Some(PlayableXtreamPanel {
+                base,
+                host,
+                user,
+                pass,
+                ext,
+                idle_slots: max_cons.saturating_sub(active_cons),
+                first_cat_len: first_streams.len(),
+                ru_cats,
+            })
+        }));
+    }
+
+    let mut playable = Vec::new();
+    for h in handles {
+        if let Ok(Some(p)) = h.await {
+            playable.push(p);
+        }
+    }
+    if playable.is_empty() {
+        return Err("iptvregion: нет доступных без гео-блока RU Xtream-панелей".to_string());
+    }
+
+    // Сортируем: свободные слоты -> HLS .m3u8 -> богатые многокатегорийные букеты
+    playable.sort_by(|a, b| {
+        (b.idle_slots > 0)
+            .cmp(&(a.idle_slots > 0))
+            .then_with(|| (b.ext == "m3u8").cmp(&(a.ext == "m3u8")))
+            .then_with(|| b.ru_cats.len().cmp(&a.ru_cats.len()))
+            .then_with(|| b.first_cat_len.cmp(&a.first_cat_len))
+    });
+
+    let mut selected = Vec::new();
+    let mut used_hosts = HashSet::new();
+    let mut sig_counts: HashMap<(usize, usize), usize> = HashMap::new();
+    for p in playable {
+        if selected.len() >= 6 {
+            break;
+        }
+        if !used_hosts.insert(p.host.clone()) {
+            continue;
+        }
+        let sig = (p.ru_cats.len(), p.first_cat_len);
+        let cnt = sig_counts.entry(sig).or_insert(0);
+        if *cnt >= 2 {
+            continue;
+        }
+        *cnt += 1;
+        selected.push(p);
+    }
+
+    // Этап 2: выгружаем RU-каналы выбранных панелей, оставляя лучший FHD/HD-вариант каждого канала на панели
+    let mut out_entries = Vec::new();
+    for p in &selected {
+        let uq = pct_encode_component(&p.user);
+        let pq = pct_encode_component(&p.pass);
+        let api = format!("{}/player_api.php?username={uq}&password={pq}", p.base);
+        let mut best_by_key: HashMap<String, (u8, bool, Entry)> = HashMap::new();
+
+        for (cid, cname) in p.ru_cats.iter().take(10) {
+            let Ok(resp) = xt_client
+                .get(&format!(
+                    "{api}&action=get_live_streams&category_id={}",
+                    pct_encode_component(cid)
+                ))
+                .send()
+                .await
+            else {
+                continue;
+            };
+            let Ok(val) = resp.json::<Value>().await else {
+                continue;
+            };
+            for s in json_items_vec(val) {
+                let raw_name = s
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if is_xtream_divider_row(raw_name) || nsfw_re.is_match(raw_name) {
+                    continue;
+                }
+                let sid = s
+                    .get("stream_id")
+                    .and_then(|v| {
+                        v.as_i64()
+                            .map(|n| n.to_string())
+                            .or_else(|| v.as_str().map(|x| x.to_string()))
+                    })
+                    .unwrap_or_default();
+                if sid.is_empty() {
+                    continue;
+                }
+                let nk = name_key(raw_name);
+                if nk.is_empty() {
+                    continue;
+                }
+                let q_tier = xtream_quality_tier(raw_name);
+                let is_timeshift = nk.contains('+');
+
+                if let Some((prev_q, _, _)) = best_by_key.get(&nk) {
+                    if *prev_q >= q_tier {
+                        continue;
+                    }
+                }
+
+                let mut attrs = BTreeMap::new();
+                attrs.insert("group-title".to_string(), cname.clone());
+                if let Some(eid) = s
+                    .get("epg_channel_id")
+                    .and_then(|v| v.as_str())
+                    .map(|x| x.trim())
+                    .filter(|x| !x.is_empty() && !x.chars().all(|c| c.is_ascii_digit()))
+                {
+                    attrs.insert("tvg-id".to_string(), eid.to_string());
+                }
+                if let Some(icon) = s
+                    .get("stream_icon")
+                    .and_then(|v| v.as_str())
+                    .map(|x| x.trim())
+                    .filter(|x| x.starts_with("http://") || x.starts_with("https://"))
+                {
+                    attrs.insert("tvg-logo".to_string(), icon.to_string());
+                }
+
+                let mut headers = BTreeMap::new();
+                headers.insert("User-Agent".to_string(), "okhttp/4.12.0".to_string());
+
+                let entry = Entry {
+                    name: clean_display_name(raw_name),
+                    url: format!("{}/live/{uq}/{pq}/{sid}.{}", p.base, p.ext),
+                    attrs,
+                    headers,
+                    source: spec.name.clone(),
+                    priority: spec.priority,
+                    sources: vec![spec.name.clone()],
+                };
+                best_by_key.insert(nk, (q_tier, is_timeshift, entry));
+            }
+        }
+
+        let mut panel_items: Vec<(u8, bool, Entry)> = best_by_key.into_values().collect();
+        panel_items.sort_by(|a, b| {
+            a.1.cmp(&b.1)
+                .then_with(|| b.0.cmp(&a.0))
+                .then_with(|| a.2.name.cmp(&b.2.name))
+        });
+        for (_, _, e) in panel_items.into_iter().take(135) {
+            out_entries.push(e);
+        }
+    }
+
+    if out_entries.is_empty() {
+        return Err("iptvregion: выбранные панели не вернули RU-потоков".to_string());
+    }
+
+    let mut m3u_buf = String::from("#EXTM3U\n");
+    for e in &out_entries {
+        m3u_buf.push_str(&format_entry(&e.name, &e.url, &e.attrs, Some(&e.headers), true));
+        m3u_buf.push('\n');
+    }
+    let _ = atomic_write(dest, m3u_buf.as_bytes());
+    info!(
+        "iptvregion: отобрано {} рабочих RU Xtream-панелей ({} уникальных FHD/HD потоков)",
+        selected.len(),
+        out_entries.len()
+    );
+    Ok((out_entries, selected.len(), false))
 }
 
 // ---------------------------------------------------------------------------

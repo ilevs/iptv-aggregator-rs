@@ -16,6 +16,8 @@ virtual_channels:
       - "Матч Премьер"
       - "Match! Premier"
       - "Match Premier"
+      - "Match! Premiere"
+      - "Match Premiere"
       - "МатчПремьер"
       - "id:matchpremier.ru"
       - "id:match-premier"
@@ -40,7 +42,7 @@ virtual_channels:
     tvg_id: rossia1
     group: Федеральные
     number: 4
-    aliases: ["Россия 1", "Россия-1", "Russia 1", "Rossiya 1", "id:rossiya1.ru", "id:rossia1", "id:rossiya-1"]
+    aliases: ["Россия 1", "Россия-1", "Russia 1", "Rossiya 1", "Rossija 1", "id:rossiya1.ru", "id:rossia1", "id:rossiya-1"]
 
   - key: ntv
     name: "НТВ"
@@ -54,7 +56,7 @@ virtual_channels:
     tvg_id: rossia-24
     group: Новости
     number: 6
-    aliases: ["Россия 24", "Россия-24", "Russia 24", "Rossiya 24", "id:rossiya24.ru", "id:rossia-24", "id:rossiya-24"]
+    aliases: ["Россия 24", "Россия-24", "Russia 24", "Rossiya 24", "Rossija 24", "id:rossiya24.ru", "id:rossia-24", "id:rossiya-24"]
 
   - key: tnt
     name: "ТНТ"
@@ -96,7 +98,7 @@ virtual_channels:
     tvg_id: 5kanal-ru
     group: Федеральные
     number: 12
-    aliases: ["Пятый канал", "5 канал", "5-й канал", "Pyatyy kanal", "id:5-tv.ru", "id:5kanal-ru", "id:5-kanal"]
+    aliases: ["Пятый канал", "5 канал", "5-й канал", "5 Kanal", "Pyatyy kanal", "id:5-tv.ru", "id:5kanal-ru", "id:5-kanal"]
 
   - key: tvcentr
     name: "ТВ Центр"

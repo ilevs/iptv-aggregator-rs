@@ -1,6 +1,6 @@
 # Источники плейлистов для merge.py.
 #   priority: 0 — лучший (выше в порядке failover), 9 — худший.
-#   type: url | github | gist | iptvorg_api | glob
+#   type: url | github | gist | iptvorg_api | iptvregion | glob
 #   Все источники публичные и работают без логинов. GITHUB_TOKEN в .env — необязателен
 #   (без него лимит GitHub API 60 запросов/час на IP; воркеру хватает ~10/час).
 
@@ -152,6 +152,14 @@ sources:
     repo: ferdinand-II/playlist
     patterns: ['^wink-tv\.m3u8?$']
     priority: 2
+
+  # ---- D2. Автосборщик открытых RU/CIS Xtream-панелей с iptvregion.eu.org ----
+  - name: iptvregion            # Blogger JSON API (XTREAM/M3U/OTT) -> player_api.php RU-категории -> canary без гео-блока
+    type: iptvregion
+    url: https://www.iptvregion.eu.org
+    branches: [XTREAM, M3U, OTT]
+    countries: [RU, RUS, RUSSIA, RUSSIAN, ROSSIYA, РОССИЯ, РУС, РФ, CIS, СНГ, BELARUS, БЕЛАРУСЬ, KAZAKH, KAZAKHSTAN, КАЗАХСТАН]
+    priority: 3
 
   # ---- E. Резерв / низкий приоритет ----
   - name: spheres0

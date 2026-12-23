@@ -105,44 +105,51 @@ pub fn spawn_background_job(state: Arc<AppState>, job: &'static str) -> bool {
             return;
         };
         *state_c.running_job.write().await = Some(job.to_string());
-        match job {
-            "merge" | "merge-force" => {
-                let force_cv = job == "merge-force";
-                run_telegram_grab(&state_c.env).await;
-                let chs = run_merge(&state_c.env, force_cv).await;
-                state_c.set_channels(chs).await;
-                if !has_epg_output(&state_c.env.out_dir) {
-                    *state_c.running_job.write().await = Some("epg".to_string());
-                    run_epg_grab(&state_c.env).await;
+        let st_inner = state_c.clone();
+        let inner = tokio::spawn(async move {
+            match job {
+                "merge" | "merge-force" => {
+                    let force_cv = job == "merge-force";
+                    run_telegram_grab(&st_inner.env).await;
+                    let chs = run_merge(&st_inner.env, force_cv).await;
+                    st_inner.set_channels(chs).await;
+                    if !has_epg_output(&st_inner.env.out_dir) {
+                        *st_inner.running_job.write().await = Some("epg".to_string());
+                        run_epg_grab(&st_inner.env).await;
+                    }
+                    if st_inner.env.gh_pages_enabled() {
+                        *st_inner.running_job.write().await = Some("publish".to_string());
+                        let _ = run_publish(&st_inner.env).await;
+                    }
                 }
-                if state_c.env.gh_pages_enabled() {
-                    *state_c.running_job.write().await = Some("publish".to_string());
-                    let _ = run_publish(&state_c.env).await;
+                "epg" => {
+                    run_epg_grab(&st_inner.env).await;
+                    if st_inner.env.gh_pages_enabled() {
+                        *st_inner.running_job.write().await = Some("publish".to_string());
+                        let _ = run_publish(&st_inner.env).await;
+                    }
                 }
-            }
-            "epg" => {
-                run_epg_grab(&state_c.env).await;
-                if state_c.env.gh_pages_enabled() {
-                    *state_c.running_job.write().await = Some("publish".to_string());
-                    let _ = run_publish(&state_c.env).await;
+                "extractor" => {
+                    run_extractor(&st_inner.env).await;
+                    let chs = run_merge(&st_inner.env, false).await;
+                    st_inner.set_channels(chs).await;
+                    if st_inner.env.gh_pages_enabled() {
+                        *st_inner.running_job.write().await = Some("publish".to_string());
+                        let _ = run_publish(&st_inner.env).await;
+                    }
                 }
-            }
-            "extractor" => {
-                run_extractor(&state_c.env).await;
-                let chs = run_merge(&state_c.env, false).await;
-                state_c.set_channels(chs).await;
-                if state_c.env.gh_pages_enabled() {
-                    *state_c.running_job.write().await = Some("publish".to_string());
-                    let _ = run_publish(&state_c.env).await;
+                "telegram" => {
+                    run_telegram_grab(&st_inner.env).await;
                 }
+                "publish" => {
+                    let _ = run_publish(&st_inner.env).await;
+                }
+                _ => {}
             }
-            "telegram" => {
-                run_telegram_grab(&state_c.env).await;
-            }
-            "publish" => {
-                let _ = run_publish(&state_c.env).await;
-            }
-            _ => {}
+        })
+        .await;
+        if let Err(e) = inner {
+            warn!("фоновая задача {job} аварийно завершилась: {e}");
         }
         *state_c.running_job.write().await = None;
     });

@@ -692,25 +692,29 @@ impl HlsChecker {
         let mut attempts: Vec<BTreeMap<String, String>> = Vec::with_capacity(6);
         attempts.push(base);
 
-        let alt_specs: &[(&str, Option<&str>)] = &[
-            (BROWSER_UA, None),
-            (BROWSER_UA, Some("{origin}/")),
-            ("WINK/1.44.1 (AndroidTV/9) HlsWinkPlayer", None),
-            ("SmartTV", None),
-            ("okhttp/4.12.0", None),
-        ];
-        for (ua, referer_tpl) in alt_specs {
-            let mut h = BTreeMap::new();
-            h.insert("User-Agent".to_string(), (*ua).to_string());
-            if let Some(tpl) = referer_tpl {
-                h.insert("Referer".to_string(), tpl.replace("{origin}", &origin));
-            } else if let Some(rf) = orig_headers.get("Referer") {
-                h.insert("Referer".to_string(), rf.clone());
+        // Для Xtream-панелей (/live/user/pass/id) уже задан okhttp/4.12.0; перебор 5 лишних UA
+        // на оффлайн-канале только задерживает очередь аккаунта (max_connections=1) в 6 раз.
+        if xtream_account_key(url).is_none() {
+            let alt_specs: &[(&str, Option<&str>)] = &[
+                (BROWSER_UA, None),
+                (BROWSER_UA, Some("{origin}/")),
+                ("WINK/1.44.1 (AndroidTV/9) HlsWinkPlayer", None),
+                ("SmartTV", None),
+                ("okhttp/4.12.0", None),
+            ];
+            for (ua, referer_tpl) in alt_specs {
+                let mut h = BTreeMap::new();
+                h.insert("User-Agent".to_string(), (*ua).to_string());
+                if let Some(tpl) = referer_tpl {
+                    h.insert("Referer".to_string(), tpl.replace("{origin}", &origin));
+                } else if let Some(rf) = orig_headers.get("Referer") {
+                    h.insert("Referer".to_string(), rf.clone());
+                }
+                if let Some(or) = orig_headers.get("Origin") {
+                    h.insert("Origin".to_string(), or.clone());
+                }
+                attempts.push(h);
             }
-            if let Some(or) = orig_headers.get("Origin") {
-                h.insert("Origin".to_string(), or.clone());
-            }
-            attempts.push(h);
         }
 
         let hard_budget = self.timeout * if self.deep { 6 } else { 4 };
@@ -783,6 +787,14 @@ impl HlsChecker {
         let sem = Arc::new(tokio::sync::Semaphore::new(self.concurrency));
         let done_cnt = Arc::new(AtomicUsize::new(0));
         let ok_cnt = Arc::new(AtomicUsize::new(0));
+        let mut acct_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>> = HashMap::new();
+        for (url, _) in &items {
+            if let Some(ak) = xtream_account_key(url) {
+                acct_locks
+                    .entry(ak)
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())));
+            }
+        }
         let mut handles = Vec::with_capacity(total);
 
         for (url, headers) in items {
@@ -790,9 +802,17 @@ impl HlsChecker {
             let checker = self.clone();
             let done_c = done_cnt.clone();
             let ok_c = ok_cnt.clone();
+            let acct_mtx = xtream_account_key(&url).and_then(|ak| acct_locks.get(&ak).cloned());
             handles.push(tokio::spawn(async move {
+                // Для Xtream-аккаунтов (max_connections=1) держим не более 1 активного соединения на (host, user)
+                let _acct_guard = match acct_mtx {
+                    Some(ref m) => Some(m.lock().await),
+                    None => None,
+                };
                 let _permit = sem_c.acquire().await;
                 let r = checker.check(&url, &headers).await;
+                drop(_permit);
+                drop(_acct_guard);
                 if r.ok {
                     ok_c.fetch_add(1, Ordering::Relaxed);
                 }
@@ -818,6 +838,29 @@ impl HlsChecker {
         }
         results
     }
+}
+
+/// Возвращает ключ `(host:port/user)` для потоков Xtream Codes (`/live/<user>/<pass>/<id>`),
+/// чтобы не превышать лимит `max_connections=1` при параллельной проверке каналов одной панели.
+pub fn xtream_account_key(url: &str) -> Option<String> {
+    let u = Url::parse(url).ok()?;
+    let host = u.host_str()?;
+    let port = u.port_or_known_default().unwrap_or(80);
+    let segs: Vec<&str> = u.path().split('/').filter(|s| !s.is_empty()).collect();
+    if segs.len() >= 4 && segs[0].eq_ignore_ascii_case("live") {
+        return Some(format!("{host}:{port}/{}", segs[1]));
+    }
+    if segs.len() == 3
+        && !segs[0].contains('.')
+        && segs[2]
+            .split('.')
+            .next()
+            .map(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+            .unwrap_or(false)
+    {
+        return Some(format!("{host}:{port}/{}", segs[0]));
+    }
+    None
 }
 
 fn trim_bom_ws(mut b: &[u8]) -> &[u8] {

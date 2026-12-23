@@ -55,6 +55,16 @@ fn brackets_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"[\(\[\{][^\)\]\}]*[\)\]\}]").unwrap())
 }
 
+fn country_prefix_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)^\s*(?:vip\s+)?(?:[|┃\[(•●★\s]*)?(?:ru|rus|russia|russian|рф|рус|россия|cis|снг|eu\s*\|\s*ru(?:ssian?)?|euro\s*\|\s*ru(?:ssian?)?)\s*(?:[|┃\]):\-–—•●★]+\s*)+(?:vip\s*[:\-–—|]*\s*)?",
+        )
+        .unwrap()
+    })
+}
+
 fn digits_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"\+?\d+").unwrap())
@@ -423,11 +433,12 @@ fn collapse_ws(s: &str) -> String {
 
 pub fn clean_display_name(name: &str) -> String {
     let s = strip_emojis(&fix_homoglyphs(name));
+    let s = country_prefix_re().replace(&s, " ");
     let s = timeshift_paren_re().replace_all(&s, " $1");
     let s = brackets_re().replace_all(&s, " ");
     let s = quality_re().replace_all(&s, " ");
     let s = collapse_ws(&s);
-    let trimmed = s.trim_matches(|c: char| matches!(c, ' ' | '-' | '|' | '•' | '·' | '.'));
+    let trimmed = s.trim_matches(|c: char| matches!(c, ' ' | '-' | '|' | '┃' | ':' | '•' | '·' | '.'));
     if trimmed.is_empty() {
         name.trim().to_string()
     } else {
@@ -495,6 +506,7 @@ fn is_generic_key(s: &str) -> bool {
 pub fn name_key(name: &str) -> String {
     let fixed = fix_homoglyphs(name).to_lowercase().replace('ё', "е");
     let s = strip_emojis(&fixed);
+    let s = country_prefix_re().replace(&s, " ");
     let s = timeshift_paren_re().replace_all(&s, " $1 ");
     let s = brackets_re().replace_all(&s, " ");
     let s = quality_re().replace_all(&s, " ");

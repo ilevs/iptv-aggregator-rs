@@ -299,7 +299,15 @@ pub async fn run_publish(env: &EnvConfig) -> Result<(), String> {
     let channels: Vec<Channel> = read_json_or(&env.out_dir.join("channels.json"), Vec::new());
     let live_channels: Vec<Channel> = channels
         .into_iter()
-        .filter(|c| !c.backends.is_empty())
+        .filter_map(|mut c| {
+            // Никогда не публикуем приватные пользовательские XTREAM_SOURCES (secret=true -> src="xtream1..N")
+            c.backends.retain(|b| !b.src.starts_with("xtream"));
+            if c.backends.is_empty() {
+                None
+            } else {
+                Some(c)
+            }
+        })
         .collect();
     if live_channels.is_empty() {
         return Err("channels.json пуст — нечего публиковать".to_string());
