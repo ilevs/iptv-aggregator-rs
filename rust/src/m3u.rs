@@ -65,9 +65,9 @@ fn country_prefix_re() -> &'static Regex {
     })
 }
 
-fn digits_re() -> &'static Regex {
+fn sskiy_typo_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\+?\d+").unwrap())
+    RE.get_or_init(|| Regex::new(r"(?i)^sski[iy]\b").unwrap())
 }
 
 fn norm_header_name(k: &str) -> Option<&'static str> {
@@ -431,9 +431,15 @@ fn collapse_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn digits_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\+?\d+").unwrap())
+}
+
 pub fn clean_display_name(name: &str) -> String {
     let s = strip_emojis(&fix_homoglyphs(name));
     let s = country_prefix_re().replace(&s, " ");
+    let s = sskiy_typo_re().replace(s.trim_start(), "Русский");
     let s = timeshift_paren_re().replace_all(&s, " $1");
     let s = brackets_re().replace_all(&s, " ");
     let s = quality_re().replace_all(&s, " ");
@@ -531,6 +537,7 @@ pub fn name_key(name: &str) -> String {
     }
     let s = strip_emojis(&fixed);
     let s = country_prefix_re().replace(&s, " ");
+    let s = sskiy_typo_re().replace(s.trim_start(), "русский");
     let s = s
         .trim_start()
         .strip_prefix("смотрим 100%")

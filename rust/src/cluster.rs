@@ -843,9 +843,18 @@ fn reject_cross_channel_duplicate_slates(
         let same_host_low_motion = low_motion
             && by_host.values().any(|bs| bs.len() >= 2)
             && idxs.iter().any(|&i| cands[i].top2_bg > 0.55);
-        // Для анимированных заглушек (motion >= 6.5, напр. космос «Сити Эдем») требуем >= 4 разных брендов на одном хосте,
-        // чтобы не задеть синдицированные новости на 2–3 региональных каналах
-        let same_host_animated_loop = by_host.values().any(|bs| bs.len() >= 4);
+        // Для анимированных заглушек (motion >= 6.5, напр. космос «Сити Эдем» или промо LimeHD):
+        // либо >= 4 разных брендов на одном хосте, либо >= 2 разных брендов на одном хосте с идентичным кадром (Хэмминг <= 1)
+        let exact_pair_on_same_host = idxs.iter().enumerate().any(|(pos, &a)| {
+            !cands[a].host.is_empty()
+                && idxs[pos + 1..].iter().any(|&b| {
+                    cands[a].host == cands[b].host
+                        && cands[a].brand != cands[b].brand
+                        && (cands[a].dhash ^ cands[b].dhash).count_ones() <= 1
+                })
+        });
+        let same_host_animated_loop =
+            by_host.values().any(|bs| bs.len() >= 4) || exact_pair_on_same_host;
 
         if !(low_motion && global_brands.len() >= 3)
             && !same_host_low_motion
