@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IPTV Плейлист и EPG — автообновление iptv-rs</title>
+<style>
+  :root {
+    --bg:#0b0f17; --panel:#131a26; --border:#222d40; --text:#e6edf7; --muted:#8b9bb4; --accent:#3b82f6; --ok:#10b981;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); line-height:1.5; }
+  .wrap { max-width:920px; margin:0 auto; padding:28px 18px 48px; }
+  h1 { margin:0 0 6px; font-size:24px; }
+  .sub { color:var(--muted); font-size:14px; margin-bottom:20px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; margin-bottom:22px; }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:14px; }
+  .card .lbl { font-size:12px; color:var(--muted); }
+  .card .val { font-size:24px; font-weight:700; margin-top:4px; color:#6ee7b7; }
+  .box { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:16px; }
+  .box h2 { margin:0 0 10px; font-size:16px; }
+  .url-row { display:flex; gap:8px; align-items:center; margin:8px 0 12px; flex-wrap:wrap; }
+  code { flex:1; min-width:240px; background:#0b0f17; border:1px solid var(--border); padding:8px 11px; border-radius:7px; font-family:ui-monospace,monospace; font-size:13px; color:#93c5fd; word-break:break-all; }
+  button { background:#1d4ed8; color:#fff; border:1px solid #2563eb; padding:8px 14px; border-radius:7px; font-size:13px; cursor:pointer; }
+  button:hover { background:#2563eb; }
+  table { width:100%; border-collapse:collapse; font-size:13.5px; }
+  td, th { padding:7px 10px; border-bottom:1px solid var(--border); text-align:left; }
+  th { color:var(--muted); font-size:12px; text-transform:uppercase; }
+  a { color:#93c5fd; text-decoration:none; }
+  a:hover { text-decoration:underline; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>IPTV Плейлист &amp; Телепрограмма (iptv-rs)</h1>
+  <div class="sub">Автоматическая проверка потоков (HTTP/HLS + FFmpeg NVDEC + CV + Tesseract OCR) · обновлено: <strong>2026-12-26T18:51:37+0300</strong> · <a href="https://github.com/ilevs/iptv-aggregator-rs" target="_blank">Исходный код на GitHub</a></div>
+
+  <div class="cards">
+    <div class="card"><div class="lbl">Живых каналов</div><div class="val">1146</div></div>
+    <div class="card"><div class="lbl">Проверенных потоков</div><div class="val">2524</div></div>
+    <div class="card"><div class="lbl">Категорий</div><div class="val">14</div></div>
+    <div class="card"><div class="lbl">Передач в телегиде</div><div class="val">60935</div></div>
+  </div>
+
+  <div class="box">
+    <h2>Ссылки для плееров (Televizo, TiviMate, OTT-play Android, VLC)</h2>
+    <div style="font-size:13px;color:var(--muted)">Основной плейлист (1 канал = лучший проверенный поток в максимальном разрешении, EPG уже вшит в заголовок):</div>
+    <div class="url-row"><code id="u1">https://ilevs.github.io/iptv-aggregator-rs/playlist.m3u</code><button onclick="cp('u1',this)">Копировать</button></div>
+
+    <div style="font-size:13px;color:var(--muted)">Телепрограмма XMLTV с описаниями и жанрами (сжатая <code>.xml.gz</code> и распакованная <code>.xml</code>):</div>
+    <div class="url-row"><code id="u2">https://ilevs.github.io/iptv-aggregator-rs/epg.xml.gz</code><button onclick="cp('u2',this)">Копировать .gz</button></div>
+    <div class="url-row"><code id="u3">https://ilevs.github.io/iptv-aggregator-rs/epg.xml</code><button onclick="cp('u3',this)">Копировать .xml</button></div>
+
+    <div style="font-size:13px;color:var(--muted)">Полный пул со всеми резервными дублями и метками архива <code>catchup</code>:</div>
+    <div class="url-row"><code id="u4">https://ilevs.github.io/iptv-aggregator-rs/merged.m3u</code><button onclick="cp('u4',this)">Копировать</button></div>
+  </div>
+
+  <div class="box">
+    <h2>Категории каналов</h2>
+    <table>
+      <thead><tr><th>Категория</th><th style="text-align:right">Каналов</th></tr></thead>
+      <tbody><tr><td>Спорт</td><td style="text-align:right;font-family:ui-monospace,monospace">48</td></tr>
+<tr><td>Федеральные</td><td style="text-align:right;font-family:ui-monospace,monospace">9</td></tr>
+<tr><td>Кино и сериалы</td><td style="text-align:right;font-family:ui-monospace,monospace">252</td></tr>
+<tr><td>Новости</td><td style="text-align:right;font-family:ui-monospace,monospace">52</td></tr>
+<tr><td>Познавательные</td><td style="text-align:right;font-family:ui-monospace,monospace">51</td></tr>
+<tr><td>Развлекательные</td><td style="text-align:right;font-family:ui-monospace,monospace">36</td></tr>
+<tr><td>Детские</td><td style="text-align:right;font-family:ui-monospace,monospace">38</td></tr>
+<tr><td>Музыка</td><td style="text-align:right;font-family:ui-monospace,monospace">70</td></tr>
+<tr><td>Хобби и стиль</td><td style="text-align:right;font-family:ui-monospace,monospace">40</td></tr>
+<tr><td>Религия</td><td style="text-align:right;font-family:ui-monospace,monospace">16</td></tr>
+<tr><td>Региональные</td><td style="text-align:right;font-family:ui-monospace,monospace">330</td></tr>
+<tr><td>СНГ и мир</td><td style="text-align:right;font-family:ui-monospace,monospace">47</td></tr>
+<tr><td>Телемагазины</td><td style="text-align:right;font-family:ui-monospace,monospace">6</td></tr>
+<tr><td>Часовые пояса</td><td style="text-align:right;font-family:ui-monospace,monospace">151</td></tr></tbody>
+    </table>
+  </div>
+</div>
+<script>
+function cp(id, btn) {
+  navigator.clipboard.writeText(document.getElementById(id).textContent);
+  const old = btn.textContent; btn.textContent = 'Скопировано ✓';
+  setTimeout(() => btn.textContent = old, 1400);
+}
+</script>
+</body>
+</html>
